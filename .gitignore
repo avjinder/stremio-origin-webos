@@ -3,3 +3,4 @@ dist/
 *.o
 .DS_Store
 assets/channels.ini
+.atlas/
