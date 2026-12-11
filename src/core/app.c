@@ -788,6 +788,7 @@ void app_play(const Stream *s, const char *type, const char *id, const char *vid
 void app_open_item(const Item *it) {
   if (live_type(it->type)) { /* a channel: straight to a stream that sends a picture (All channels: its page) */
     if (!strcmp(it->id, LIVE_ALL_ID)) { hub_open(0, NULL); return; } /* the live hub */
+    if (!strcmp(it->id, LIVE_FREE_ALL_ID)) { hub_open_free(); return; } /* the Free Channels grid */
     const Item *row = NULL; int n = (SCR == SCR_HOME || SCR == SCR_DISC) ? board_row_items(it->id, &row) : 0; live_start(it, row, n, 0); return; }
   if (it->cw) { Stream st; if (sb_resume_stream(it->id, it->videoId, &st)) { app_play(&st, it->type, it->id, it->videoId, 0); return; }
     /* nothing kept on this TV (watched on a phone, the web, another TV, or the kept one no longer good): with best stream

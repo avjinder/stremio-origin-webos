@@ -106,7 +106,7 @@ static long free_mb(const char *dir) { struct statvfs v; if (statvfs(dir, &v)) r
 /* the candidate folders (SB_P2P_FLASH / SB_P2P_TMP point them elsewhere for tests: a tiny disk image, a full folder) */
 static void flash_root(char *o, size_t n) { const char *e = getenv("SB_P2P_FLASH"); snprintf(o, n, "%s/engine", e ? e : store_data_dir()); }
 #ifndef SB_APP_ID
-#define SB_APP_ID "tv.stremioorigin.app"
+#define SB_APP_ID "tv.palantir.app"
 #endif
 static void usb_root(char *o, size_t n, const char *mnt) { snprintf(o, n, "%s/%s-engine", mnt, SB_APP_ID); }
 /* /tmp and /dev/shm are shared by every app on the TV: a folder per app, and per user when one of that name belongs
@@ -290,7 +290,8 @@ static void watch_usb(double t) {
   if (relocating) {
     if (!__atomic_load_n(&relocReady, __ATOMIC_ACQUIRE)) return;
     relocating = 0; relocReady = 0;
-    if (relocRun != engRun || !strcmp(relocTo.root, PF.root)) return; /* worked out for an engine that stopped since, or no change */
+    if (relocRun != engRun) return; /* worked out for an engine that stopped since */
+    if (!strcmp(relocTo.root, PF.root)) { relocLook = now_s() + 60; return; } /* no change (a drive switched on that can't be used: too full, read-only): asked again in a minute or when the drives change, not every second */
     Prof n = relocTo; n.target = want_for(&n, A.bps, A.size); n.window = clamp_in(&n, n.target, n.budget); n.lowStorage = low_of(&n, n.window);
     if (E->relocate(n.root, (uint64_t)n.seg * MB)) { fprintf(stderr, "[p2p] window could not move to %s\n", n.root); return; }
     char *old = strdup(PF.root); int was = PF.loc; long ww = PF.window;
@@ -352,7 +353,9 @@ void p2p_resolve(const char *url, P2pCb cb, void *ud) {
   int m = snprintf(R.magnet, sizeof R.magnet, "magnet:?xt=urn:btih:%s", R.ih);
   const char *q = strchr(url, '?');
   while (q && (q = strstr(q, "tr=")) && m < (int)sizeof R.magnet - 600) { /* the addon's own trackers first (already encoded) */
+    if (q[-1] != '?' && q[-1] != '&') { q += 3; continue; } /* (a parameter of its own, not "...tr=" inside another) */
     q += 3; const char *e = strchr(q, '&'); int l = e ? (int)(e - q) : (int)strlen(q);
+    if (l > (int)sizeof R.magnet - m - 8) { q = e; continue; } /* (one that would not fit whole: left out, never cut short) */
     char dec[512]; int k = 0; for (int i = 0; i < l && k < 511; i++) { if (q[i] == '%' && i + 2 < l) { dec[k++] = (char)(hexval(q[i + 1]) * 16 + hexval(q[i + 2])); i += 2; } else dec[k++] = q[i]; } dec[k] = 0;
     if (!strncmp(dec, "udp://", 6) || !strncmp(dec, "http://", 7) || !strncmp(dec, "https://", 8) || !strncmp(dec, "ws", 2)) m += snprintf(R.magnet + m, sizeof R.magnet - m, "&tr=%.*s", l, q);
     q = e; }
@@ -517,7 +520,7 @@ void p2p_pump(void) {
   }
   if (R.stage == 2) {
     char url[600]; int r = E->stream(R.ih, R.idx, url, sizeof url);
-    if (r < 0) { fprintf(stderr, "[p2p] stream failed: %s\n", E->error(R.ih)); fail(T("Couldn’t start the torrent engine")); return; }
+    if (r < 0) { fprintf(stderr, "[p2p] stream failed: %s\n", E->error(R.ih)); E->remove(R.ih); memset(&A, 0, sizeof A); idleSince = now_s(); fail(T("Couldn’t start the torrent engine")); return; } /* (taken out: nothing plays it, and the idle stop can come) */
     if (r == 0) return;
     snprintf(A.ih, sizeof A.ih, "%s", R.ih); A.size = R.size; A.calm = 0; A.gentle = 0; E->limits(0, upload_bps());
     P2pCb cb = R.cb; void *ud = R.ud; uint64_t size = R.size; R.on = 0; R.status[0] = 0;

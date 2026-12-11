@@ -5,6 +5,7 @@
 #include <SDL2/SDL.h>
 #include <dlfcn.h>
 #include <time.h>
+#include <sys/time.h>
 #include <sys/resource.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -259,9 +260,10 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
   pthread_mutex_unlock(&c->runMu); conv_unref(c);
 }
 
-static void *serve(void *a) {
+static void *serve_one(void *a) {
   plat_thread_background(5);
   int fd = (int)(intptr_t)a; char req[8192]; size_t got = 0;
+  { struct timeval tv = { 10, 0 }; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); } /* a client that never sends its request frees its thread (sending is not timed: a paused player stops reading) */
   while (got < sizeof req - 1) { ssize_t k = recv(fd, req + got, sizeof req - 1 - got, 0); if (k <= 0) break; got += (size_t)k; req[got] = 0; if (strstr(req, "\r\n\r\n")) break; }
   req[got] = 0; char method[8] = "", path[8192] = ""; unsigned id = 0; /* (a playlist's address of ours carries a whole address) */
   if (sscanf(req, "%7s %8191s", method, path) == 2 && sscanf(path, "/h/%u/", &id) == 1) { conv_serve(fd, id, path, !strcmp(method, "HEAD")); close(fd); return NULL; }
@@ -285,13 +287,19 @@ static void *serve(void *a) {
     } else { const char *b = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"; send_all(fd, b, strlen(b)); } }
   close(fd); return NULL;
 }
+/* the connections served at once: the player's ranges, a playlist's segments, the subtitle and size reads. Many more
+   than that is something wrong, and each one is a thread */
+#define MAX_CONN 32
+static int nconn;
+static void *serve(void *a) { serve_one(a); __atomic_sub_fetch(&nconn, 1, __ATOMIC_RELAXED); return NULL; }
 static void *accept_loop(void *a) {
   (void)a; plat_thread_background(5);
-  for (;;) { int fd = accept(lsock, NULL, NULL); if (fd < 0) continue;
+  for (;;) { int fd = accept(lsock, NULL, NULL); if (fd < 0) { SDL_Delay(100); continue; } /* (no descriptors left, say: tried again in a moment, never a spin) */
+    if (__atomic_add_fetch(&nconn, 1, __ATOMIC_RELAXED) > MAX_CONN) { __atomic_sub_fetch(&nconn, 1, __ATOMIC_RELAXED); close(fd); fprintf(stderr, "[hproxy] %d connections open: one refused\n", MAX_CONN); continue; }
 #ifdef SO_NOSIGPIPE
     int one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
-    pthread_t t; if (pthread_create(&t, NULL, serve, (void *)(intptr_t)fd)) close(fd); else pthread_detach(t); }
+    pthread_t t; if (pthread_create(&t, NULL, serve, (void *)(intptr_t)fd)) { close(fd); __atomic_sub_fetch(&nconn, 1, __ATOMIC_RELAXED); } else pthread_detach(t); }
   return NULL;
 }
 static int start(void) {

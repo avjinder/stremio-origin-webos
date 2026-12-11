@@ -26,6 +26,7 @@
 #include <math.h>
 
 #define MAXTAB 70
+#define MAXFOPT 256
 #define COLS 6
 #define TW 252.0f
 #define TH 142.0f
@@ -39,8 +40,9 @@
 
 typedef struct { char name[96]; const LiveCh **p; LiveCh *own; int n; } Tab; /* p: the tab's channels (pointing at the catalogs', or at own: the pinned and recent ones) */
 static struct {
-  int open, inPlayer, zone; /* zone 0 the grid, 1 the tabs */ Tab tab[MAXTAB]; int ntab, cur, idx; double focusAt, openAt; int tunedFor; char playing[SB_ID];
+  int open, inPlayer, freeOnly, zone; /* zone 0 the grid, 1 the tabs, 2 the filter pills */ Tab tab[MAXTAB]; int ntab, cur, idx; double focusAt, openAt; int tunedFor; char playing[SB_ID];
   int liveN; Tween a, gridY, tabX, ring; Timer1 swap; double introAt; /* introAt: the switch-on, opened from Home */ int okDown, holdFired; double okAt; /* over the picture: OK held on a channel (the player's keys come here) */ int ptrHold; float tabPx[MAXTAB], tabW[MAXTAB]; int partial; Tween selX, selW; int selSet; int leaving; double leaveAt; /* leaving: a channel picked from Home, the hub stays until the player's art covers it */ /* sel: the chosen tab's pill, gliding */
+  char fCountry[48], fType[16], fGenre[32]; int fFocus, fOpen, fWhich, fIdx, fN; char fOpts[MAXFOPT][48]; int fCnts[MAXFOPT]; float fScroll, fScrollTo, fPillX[3], fPillW[3]; Tween fA; SGlass fGlass;
 } H;
 /* each tile's colours, from its logo (once it is in) */
 typedef struct { char url[512]; uint32_t c1, c2; int ok; double at; } Tint; /* at: when its colours were found (they fade in from then) */
@@ -67,29 +69,91 @@ static const char *art_of(const LiveCh *it) { return it->logo[0] ? it->logo : it
 
 /* ---- the tabs ---- */
 static void tab_free(Tab *t) { free(t->p); free(t->own); memset(t, 0, sizeof *t); }
-static Tab *tab_new(const char *name, int n) { if (H.ntab >= MAXTAB || n <= 0) return NULL; Tab *t = &H.tab[H.ntab]; memset(t, 0, sizeof *t); t->p = malloc(sizeof(LiveCh *) * (size_t)n); if (!t->p) return NULL; snprintf(t->name, sizeof t->name, "%s", name); H.ntab++; return t; }
-static void tab_items(const char *name, const ItemList *l) { /* the pinned or recent ones: their own small copies */
-  Tab *t = tab_new(name, l->n); if (!t) return; t->own = malloc(sizeof(LiveCh) * (size_t)l->n); if (!t->own) { H.ntab--; free(t->p); return; }
+static Tab *tab_new_ex(const char *name, int n, int allowEmpty) {
+  if (H.ntab >= MAXTAB || n < 0 || (!allowEmpty && n == 0)) return NULL;
+  Tab *t = &H.tab[H.ntab]; memset(t, 0, sizeof *t);
+  if (n > 0) { t->p = malloc(sizeof(LiveCh *) * (size_t)n); if (!t->p) return NULL; }
+  snprintf(t->name, sizeof t->name, "%s", name); H.ntab++; return t;
+}
+static Tab *tab_new(const char *name, int n) { return tab_new_ex(name, n, 0); }
+static void tab_items(const char *name, const ItemList *l, int allowEmpty) { /* the pinned or recent ones: their own small copies */
+  Tab *t = tab_new_ex(name, l->n, allowEmpty); if (!t || l->n <= 0) return;
+  t->own = malloc(sizeof(LiveCh) * (size_t)l->n); if (!t->own) { H.ntab--; free(t->p); memset(t, 0, sizeof *t); return; }
   for (int i = 0; i < l->n; i++) { LiveCh *c = &t->own[i]; memset(c, 0, sizeof *c); snprintf(c->id, sizeof c->id, "%s", l->items[i].id); snprintf(c->type, sizeof c->type, "%s", l->items[i].type); snprintf(c->name, sizeof c->name, "%s", l->items[i].name);
     snprintf(c->logo, sizeof c->logo, "%s", l->items[i].logo); snprintf(c->poster, sizeof c->poster, "%s", l->items[i].poster[0] ? l->items[i].poster : l->items[i].background); t->p[t->n++] = c; } }
 static int cmp_name(const void *a, const void *b) { return strcasecmp((*(const LiveCh *const *)a)->name, (*(const LiveCh *const *)b)->name); }
 static const char *short_name(const char *t, char *buf, size_t cap) { /* "TvVoo • Italia · tv" -> "TvVoo • Italia" */
   snprintf(buf, cap, "%s", t); char *c = strstr(buf, " · "); if (c) *c = 0; return buf; }
+static void drop_free(ItemList *l) { int k = 0; for (int i = 0; i < l->n; i++) if (!live_id_free(l->items[i].id)) l->items[k++] = l->items[i]; l->n = l->total = k; } /* Live TV's favourites and recent: not the free ones */
+static int free_catalog(const LiveCh **out) {
+  for (int c = 0; c < live_catalogs(); c++) { const LiveCh *ch; int n = live_catalog(c, NULL, &ch);
+    if (n > 0 && live_catalog_free(c)) { if (out) *out = ch; return n; } }
+  if (out) *out = NULL; return 0;
+}
+static int ch_matches(const LiveCh *c) {
+  if (!H.freeOnly) return 1;
+  if (H.fCountry[0] && strcmp(c->country, H.fCountry)) return 0;
+  if (H.fType[0] && strcmp(c->chType, H.fType)) return 0;
+  if (H.fGenre[0] && strcmp(c->genre, H.fGenre)) return 0;
+  return 1;
+}
+static int any_filter_on(void) { return H.freeOnly && (H.fCountry[0] || H.fType[0] || H.fGenre[0]); }
 static void build(void) {
-  char keepTab[96] = "", keepId[SB_ID] = ""; if (H.ntab && H.cur < H.ntab) { snprintf(keepTab, sizeof keepTab, "%s", H.tab[H.cur].name); if (H.idx < H.tab[H.cur].n) snprintf(keepId, sizeof keepId, "%s", H.tab[H.cur].p[H.idx]->id); }
+  char keepTab[96] = "", keepId[SB_ID] = ""; int keepIdx = H.idx;
+  if (H.ntab && H.cur < H.ntab) { snprintf(keepTab, sizeof keepTab, "%s", H.tab[H.cur].name); if (H.idx < H.tab[H.cur].n) snprintf(keepId, sizeof keepId, "%s", H.tab[H.cur].p[H.idx]->id); }
   for (int i = 0; i < H.ntab; i++) tab_free(&H.tab[i]); H.ntab = 0;
-  int tot = 0; for (int c = 0; c < live_catalogs(); c++) { int n = live_catalog(c, NULL, NULL); if (n > 0) tot += n; }
-  Tab *all = tab_new(T("All channels"), tot); /* every catalog's channels, catalog after catalog (pointers: nothing copied) */
-  if (all) for (int c = 0; c < live_catalogs(); c++) { const LiveCh *ch; int n = live_catalog(c, NULL, &ch); for (int i = 0; i < n; i++) all->p[all->n++] = &ch[i]; }
-  int allAt = all ? H.ntab - 1 : -1;
-  ItemList p; if (live_pins(&p)) tab_items(T("Favorites"), &p); itemlist_clear(&p);
-  ItemList r; if (live_recent(&r)) tab_items(T("Recent"), &r); itemlist_clear(&r);
-  for (int c = 0; c < live_catalogs(); c++) { const char *tt; const LiveCh *ch; char b[96]; int n = live_catalog(c, &tt, &ch); if (n <= 0) continue; Tab *t = tab_new(short_name(tt, b, sizeof b), n); if (t) for (int i = 0; i < n; i++) t->p[t->n++] = &ch[i]; }
-  if (allAt >= 0 && H.tab[allAt].n > 1) { Tab *az = tab_new("A–Z", H.tab[allAt].n); if (az) { memcpy(az->p, H.tab[allAt].p, sizeof(LiveCh *) * (size_t)H.tab[allAt].n); az->n = H.tab[allAt].n; qsort(az->p, (size_t)az->n, sizeof(LiveCh *), cmp_name); } }
+  int tot = 0; for (int c = 0; c < live_catalogs(); c++) { int n = live_catalog(c, NULL, NULL); if (n > 0 && !live_catalog_free(c)) tot += n; } /* (Live TV's own: the free list has its page) */
+  if (H.freeOnly) {
+    const LiveCh *fch = NULL; int fn = free_catalog(&fch), mc = 0;
+    for (int i = 0; i < fn; i++) if (ch_matches(&fch[i])) mc++;
+    Tab *ft = tab_new_ex(T("Free Channels"), mc, 1);
+    if (ft) for (int i = 0; i < fn; i++) if (ch_matches(&fch[i])) ft->p[ft->n++] = &fch[i];
+    int freeAt = ft ? H.ntab - 1 : -1;
+    ItemList p; live_pins(&p);
+    int k = 0;
+    for (int i = 0; i < p.n; i++) {
+      if (strncmp(p.items[i].id, "mylivetv_free_", 14)) continue;
+      if (any_filter_on()) {
+        const LiveCh *found = NULL;
+        for (int j = 0; j < fn; j++) if (!strcmp(fch[j].id, p.items[i].id)) { found = &fch[j]; break; }
+        if (found && !ch_matches(found)) continue;
+      }
+      p.items[k++] = p.items[i];
+    }
+    p.n = p.total = k;
+    tab_items(T("Favorites"), &p, 1);
+    if (fn > 0) {
+      Tab *favT = &H.tab[H.ntab - 1];
+      for (int i = 0; i < favT->n; i++) if (!favT->own[i].country[0]) {
+        for (int j = 0; j < fn; j++) if (!strcmp(fch[j].id, favT->own[i].id)) {
+          snprintf(favT->own[i].country, sizeof favT->own[i].country, "%s", fch[j].country);
+          snprintf(favT->own[i].genre, sizeof favT->own[i].genre, "%s", fch[j].genre);
+          snprintf(favT->own[i].chType, sizeof favT->own[i].chType, "%s", fch[j].chType);
+          break;
+        }
+      }
+    }
+    itemlist_clear(&p);
+    Tab *az = tab_new_ex("A–Z", mc, 1);
+    if (az && freeAt >= 0 && H.tab[freeAt].n > 0) { memcpy(az->p, H.tab[freeAt].p, sizeof(LiveCh *) * (size_t)H.tab[freeAt].n); az->n = H.tab[freeAt].n; if (az->n > 1) qsort(az->p, (size_t)az->n, sizeof(LiveCh *), cmp_name); }
+  } else {
+    Tab *all = tab_new(T("All channels"), tot); /* every catalog's channels, catalog after catalog (pointers: nothing copied) */
+    if (all) for (int c = 0; c < live_catalogs(); c++) { if (live_catalog_free(c)) continue; const LiveCh *ch; int n = live_catalog(c, NULL, &ch); for (int i = 0; i < n; i++) all->p[all->n++] = &ch[i]; }
+    int allAt = all ? H.ntab - 1 : -1;
+    ItemList p; live_pins(&p); drop_free(&p); tab_items(T("Favorites"), &p, 1); itemlist_clear(&p);
+    ItemList r; if (live_recent(&r)) { drop_free(&r); tab_items(T("Recent"), &r, 0); } itemlist_clear(&r);
+    for (int c = 0; c < live_catalogs(); c++) { const char *tt; const LiveCh *ch; char b[96]; int n = live_catalog(c, &tt, &ch); if (n <= 0 || live_catalog_free(c)) continue; Tab *t = tab_new(short_name(tt, b, sizeof b), n); if (t) for (int i = 0; i < n; i++) t->p[t->n++] = &ch[i]; }
+    if (allAt >= 0 && H.tab[allAt].n > 1) { Tab *az = tab_new("A–Z", H.tab[allAt].n); if (az) { memcpy(az->p, H.tab[allAt].p, sizeof(LiveCh *) * (size_t)H.tab[allAt].n); az->n = H.tab[allAt].n; qsort(az->p, (size_t)az->n, sizeof(LiveCh *), cmp_name); } }
+  }
   H.liveN = tot;
   H.cur = 0; H.idx = 0; for (int i = 0; i < H.ntab; i++) if (keepTab[0] && !strcmp(H.tab[i].name, keepTab)) H.cur = i;
-  if (keepId[0] && H.cur < H.ntab) for (int i = 0; i < H.tab[H.cur].n; i++) if (!strcmp(H.tab[H.cur].p[i]->id, keepId)) { H.idx = i; break; }
+  if (keepId[0] && H.cur < H.ntab) {
+    int found = 0;
+    for (int i = 0; i < H.tab[H.cur].n; i++) if (!strcmp(H.tab[H.cur].p[i]->id, keepId)) { H.idx = i; found = 1; break; }
+    if (!found && H.tab[H.cur].n > 0) H.idx = keepIdx < H.tab[H.cur].n ? keepIdx : H.tab[H.cur].n - 1;
+  }
   if (!keepId[0] && H.playing[0] && H.cur < H.ntab) for (int i = 0; i < H.tab[H.cur].n; i++) if (!strcmp(H.tab[H.cur].p[i]->id, H.playing)) { H.idx = i; break; } /* opened over a channel: on it */
+  if (H.cur < H.ntab && H.tab[H.cur].n == 0 && H.zone == 0) H.zone = 1;
 }
 static const Tab *cur_tab(void) { return H.cur < H.ntab ? &H.tab[H.cur] : NULL; }
 static const LiveCh *focused(void) { const Tab *t = cur_tab(); return t && H.idx < t->n ? t->p[H.idx] : NULL; }
@@ -101,6 +165,20 @@ static void watch(void);
 static void over_open(const Item *it) { (void)it; if (H.open && !H.leaving) watch(); } /* a tap: watch it */
 /* the keys while it is Home's page. Closed (or turned into the one over a channel and closed there), it is no page
    any more: it lets go of the keys and this one goes to Home, never swallowed by a page that draws nothing */
+static void toggle_fav(const LiveCh *f) {
+  if (!f) return;
+  Item one; live_item(f, &one);
+  int on = !live_pinned(one.id);
+  live_pin(&one, on);
+  toast(T(on ? "Added to favorites" : "Removed from favorites"), 1600, NULL);
+  sound_play(SND_TOGGLE);
+  app_refresh_boards();
+  build();
+}
+static void over_text(const char *utf8) {
+  if (!H.open || H.leaving || !utf8) return;
+  if ((!strcmp(utf8, "f") || !strcmp(utf8, "F")) && H.zone == 0) toggle_fav(focused());
+}
 static int over_key(int k) {
   if (!H.open && !H.leaving) { if (app_overlay == &over) app_overlay = NULL; return 1; } /* (the safety in hub_over_tick lets go a frame after it closes: this is only a key in that frame) */
   if (H.leaving) return 1; if (!hub_key(k) && k == K_BACK) hub_close(); return 1; }
@@ -109,15 +187,18 @@ static void preview_place(int on) {
   if (on) video_set_window(PX, PY, PW, PH);
   else { extern void player_reapply_window(void); player_reapply_window(); }
 }
-void hub_open(int inPlayer, const char *playingId) {
-  H.leaving = 0; live_refresh(0); memset(&H.tabPx, 0, sizeof H.tabPx); H.open = 1; H.inPlayer = inPlayer; H.zone = 0; H.ptrHold = 0; H.openAt = app_now(); H.tunedFor = -1;
+static void hub_open_ex(int inPlayer, const char *playingId, int freeOnly) {
+  H.leaving = 0; H.freeOnly = freeOnly; H.fCountry[0] = H.fType[0] = H.fGenre[0] = 0; H.fFocus = 0; H.fOpen = 0; H.fN = 0; H.fScroll = H.fScrollTo = 0; tween_set(&H.fA, 0);
+  live_refresh(0); memset(&H.tabPx, 0, sizeof H.tabPx); H.open = 1; H.inPlayer = inPlayer; H.zone = 0; H.ptrHold = 0; H.openAt = app_now(); H.tunedFor = -1;
   snprintf(H.playing, sizeof H.playing, "%s", playingId ? playingId : ""); build(); H.focusAt = app_now();
   tween_set(&H.a, 0); tween_to(&H.a, 1, 0.32f, EASE_CSS_EASEOUT); tween_set(&H.gridY, 0); tween_set(&H.tabX, 0); timer_start(&H.swap, 0.6f);
   H.partial = 0; H.selSet = 0; /* (over a channel: its picture stays full screen behind the hub) */ H.introAt = inPlayer ? 0 : app_now();
-  if (!inPlayer) { over.key = over_key; over.focused = over_focused; over.open = over_open; extern void hub_over_tick(float); extern void hub_over_draw(void); over.tick = hub_over_tick; over.draw = hub_over_draw; app_overlay = &over; }
+  if (!inPlayer) { over.key = over_key; over.text = over_text; over.focused = over_focused; over.open = over_open; extern void hub_over_tick(float); extern void hub_over_draw(void); over.tick = hub_over_tick; over.draw = hub_over_draw; app_overlay = &over; }
   if (!inPlayer) app_pace_again(); /* (the TV's rate may have changed with the last video) */
-  sound_play(SND_TOGGLE); fprintf(stderr, "[hub] open (%s): %d tabs, %d channels\n", inPlayer ? "over a channel" : "from Home", H.ntab, H.ntab ? H.tab[0].n : 0);
+  sound_play(SND_TOGGLE); fprintf(stderr, "[hub] open (%s): %d tabs, %d channels\n", freeOnly ? "Free Channels" : inPlayer ? "over a channel" : "from Home", H.ntab, H.ntab ? H.tab[0].n : 0);
 }
+void hub_open(int inPlayer, const char *playingId) { hub_open_ex(inPlayer, playingId, 0); }
+void hub_open_free(void) { hub_open_ex(0, NULL, 1); }
 void hub_close(void) {
   if (!H.open) return; H.open = 0; preview_place(0); tween_to(&H.a, 0, 0.34f, EASE_CSS_EASE); /* (it sinks a little as it fades: hub_draw_body) */
   if (app_overlay == &over) app_overlay = NULL; /* (whichever way it was opened last: the one from Home may have become the one over a channel) */
@@ -147,15 +228,132 @@ static void watch(void) {
   live_start_list(t->p, t->n, H.idx, H.inPlayer);
   if (H.inPlayer) hub_close(); else { H.leaving = 1; H.leaveAt = app_now(); } /* (from Home: the loader comes over it, its logo flying from the tile) */
 }
+#define FROW_H 42.0f
+#define FMAX_VIS 8
+static void filt_label(int w, char *out, size_t cap) {
+  const char *names[3] = { T("Country"), T("Type"), T("Genre") };
+  const char *vals[3] = { H.fCountry, H.fType, H.fGenre };
+  if (vals[w][0]) snprintf(out, cap, "%s: %s", names[w], vals[w]);
+  else snprintf(out, cap, "%s", names[w]);
+}
+static void filt_scroll_into_view(void) {
+  float visH = (H.fN < FMAX_VIS ? H.fN : FMAX_VIS) * FROW_H;
+  float maxS = fmaxf(0.0f, H.fN * FROW_H - visH);
+  float top = H.fIdx * FROW_H, bot = top + FROW_H;
+  if (top < H.fScrollTo) H.fScrollTo = top;
+  if (bot > H.fScrollTo + visH) H.fScrollTo = bot - visH;
+  if (H.fScrollTo < 0.0f) H.fScrollTo = 0.0f;
+  if (H.fScrollTo > maxS) H.fScrollTo = maxS;
+}
+static void filt_populate(int which) {
+  H.fWhich = which; H.fN = 0;
+  const LiveCh *fch = NULL; int fn = free_catalog(&fch);
+  const char *curVal = which == 0 ? H.fCountry : which == 1 ? H.fType : H.fGenre;
+  snprintf(H.fOpts[0], sizeof H.fOpts[0], "%s", T("All"));
+  H.fCnts[0] = 0; H.fN = 1;
+  for (int i = 0; i < fn; i++) {
+    if (which != 0 && H.fCountry[0] && strcmp(fch[i].country, H.fCountry)) continue;
+    if (which != 1 && H.fType[0] && strcmp(fch[i].chType, H.fType)) continue;
+    if (which != 2 && H.fGenre[0] && strcmp(fch[i].genre, H.fGenre)) continue;
+    H.fCnts[0]++;
+    const char *v = which == 0 ? fch[i].country : which == 1 ? fch[i].chType : fch[i].genre;
+    if (!v || !*v) continue;
+    int at = -1;
+    for (int k = 1; k < H.fN; k++) if (!strcmp(H.fOpts[k], v)) { at = k; break; }
+    if (at >= 0) H.fCnts[at]++;
+    else if (H.fN < MAXFOPT) { snprintf(H.fOpts[H.fN], sizeof H.fOpts[H.fN], "%s", v); H.fCnts[H.fN] = 1; H.fN++; }
+  }
+  if (curVal[0]) {
+    int has = 0;
+    for (int k = 1; k < H.fN; k++) if (!strcmp(H.fOpts[k], curVal)) { has = 1; break; }
+    if (!has && H.fN < MAXFOPT) { snprintf(H.fOpts[H.fN], sizeof H.fOpts[H.fN], "%s", curVal); H.fCnts[H.fN] = 0; H.fN++; }
+  }
+  for (int i = 1; i < H.fN; i++) {
+    for (int j = i + 1; j < H.fN; j++) {
+      if (strcasecmp(H.fOpts[j], H.fOpts[i]) < 0) {
+        char tmp[48]; memcpy(tmp, H.fOpts[i], sizeof tmp); memcpy(H.fOpts[i], H.fOpts[j], sizeof tmp); memcpy(H.fOpts[j], tmp, sizeof tmp);
+        int tc = H.fCnts[i]; H.fCnts[i] = H.fCnts[j]; H.fCnts[j] = tc;
+      }
+    }
+  }
+  H.fIdx = 0;
+  if (curVal[0]) for (int k = 1; k < H.fN; k++) if (!strcmp(H.fOpts[k], curVal)) { H.fIdx = k; break; }
+  H.fScroll = H.fScrollTo = 0; filt_scroll_into_view(); H.fScroll = H.fScrollTo;
+}
+static void filt_open(int which) {
+  H.zone = 2; H.fFocus = which; filt_populate(which); H.fOpen = 1;
+  tween_to(&H.fA, 1, 0.16f, EASE_CSS_EASEOUT); sound_focus();
+}
+static void filt_close(void) {
+  H.fOpen = 0; tween_to(&H.fA, 0, 0.14f, EASE_CSS_EASEOUT);
+}
+static void filt_pick(int idx) {
+  if (idx < 0 || idx >= H.fN) return;
+  const char *val = idx == 0 ? "" : H.fOpts[idx];
+  if (H.fWhich == 0) snprintf(H.fCountry, sizeof H.fCountry, "%s", val);
+  else if (H.fWhich == 1) snprintf(H.fType, sizeof H.fType, "%s", val);
+  else snprintf(H.fGenre, sizeof H.fGenre, "%s", val);
+  filt_close(); H.idx = 0; tween_set(&H.gridY, 0); H.tunedFor = -1; build(); focus_moved(); sound_play(SND_TOGGLE);
+}
+static void filt_clear(void) {
+  H.fCountry[0] = H.fType[0] = H.fGenre[0] = 0; H.fFocus = 0;
+  if (H.fOpen) filt_close();
+  H.idx = 0; tween_set(&H.gridY, 0); H.tunedFor = -1; build(); focus_moved(); sound_play(SND_TOGGLE);
+}
+static void filt_pill_focus(int i, int b) { (void)b; if (!H.open) return; H.zone = 2; H.fFocus = i; }
+static void filt_pill_act(int i, int b) {
+  (void)b; if (!H.open || H.leaving) return;
+  if (i == 3) { filt_clear(); return; }
+  if (H.fOpen && H.fWhich == i) filt_close(); else filt_open(i);
+}
+static void filt_opt_focus(int i, int b) { (void)b; if (!H.open || !H.fOpen) return; H.fIdx = i; }
+static void filt_opt_act(int i, int b) { (void)b; if (!H.open || !H.fOpen) return; filt_pick(i); }
+static void filt_page_act(int dir, int b) {
+  (void)b; if (!H.open || !H.fOpen) return;
+  int ni = H.fIdx + (dir > 0 ? 6 : -6);
+  if (ni < 0) ni = 0; if (ni >= H.fN) ni = H.fN - 1;
+  H.fIdx = ni; filt_scroll_into_view();
+}
+static void filt_outside_act(int i, int b) { (void)i; (void)b; if (H.fOpen) filt_close(); }
+
 int hub_key(int k) {
   if (!H.open) return 0; const Tab *tb = cur_tab(); int n = tb ? tb->n : 0;
+  if (H.fOpen) {
+    if (k == K_BACK) { filt_close(); sound_focus(); return 1; }
+    if (k == K_UP) { if (H.fIdx > 0) { H.fIdx--; filt_scroll_into_view(); sound_focus(); } return 1; }
+    if (k == K_DOWN) { if (H.fIdx + 1 < H.fN) { H.fIdx++; filt_scroll_into_view(); sound_focus(); } return 1; }
+    if (k == K_CH_UP) { filt_page_act(-1, 0); sound_focus(); return 1; }
+    if (k == K_CH_DOWN) { filt_page_act(1, 0); sound_focus(); return 1; }
+    if (k == K_LEFT || k == K_RIGHT) { int d = app_mirror_key(k) == K_RIGHT ? 1 : -1; filt_open((H.fWhich + d + 3) % 3); return 1; }
+    if (k == K_OK) { filt_pick(H.fIdx); return 1; }
+    return 1;
+  }
+  if (k == K_BACK && H.zone == 2) { H.zone = 1; sound_focus(); return 1; }
   if (k == K_BACK && H.zone == 0 && H.ntab) { H.zone = 1; H.okDown = 0; sound_focus(); return 1; } /* Back on the channels: up to the catalogs first */
   if (k == K_BACK || (k == K_YELLOW && H.inPlayer)) { hub_close(); return 1; } /* (on the catalogs: away; the yellow key brought it over the picture: it takes it away too) */
-  if (k == K_GREEN) { const LiveCh *f = focused(); if (f) { Item one; live_item(f, &one); const Item *it = &one; int on = !live_pinned(it->id); live_pin(it, on); toast(T(on ? "Added to favorites" : "Removed from favorites"), 1600, NULL); sound_play(SND_TOGGLE); build(); } return 1; }
+  if (k == K_GREEN) { toggle_fav(focused()); return 1; }
+  if (H.zone == 2) {
+    int maxP = any_filter_on() ? 4 : 3;
+    if (k == K_LEFT || k == K_RIGHT) {
+      int d = app_mirror_key(k) == K_RIGHT ? 1 : -1;
+      if (H.fFocus + d < 0) { H.zone = 1; if (H.ntab > 0) H.cur = H.ntab - 1; sound_focus(); }
+      else if (H.fFocus + d < maxP) { H.fFocus += d; sound_focus(); }
+      return 1;
+    }
+    if (k == K_DOWN) { if (n) { H.zone = 0; focus_moved(); } return 1; }
+    if (k == K_OK) { if (H.fFocus == 3) filt_clear(); else filt_open(H.fFocus); return 1; }
+    return 1;
+  }
   if (H.zone == 1) { /* the tabs */
-    if (k == K_LEFT || k == K_RIGHT) { int d = app_mirror_key(k) == K_RIGHT ? 1 : -1; if (H.cur + d >= 0 && H.cur + d < H.ntab) { H.cur += d; H.idx = 0; tween_set(&H.gridY, 0); timer_start(&H.swap, 0.6f); focus_moved(); sound_focus(); } return 1; }
+    if (k == K_LEFT || k == K_RIGHT) {
+      int d = app_mirror_key(k) == K_RIGHT ? 1 : -1;
+      if (d > 0 && H.cur == H.ntab - 1 && H.freeOnly) { H.zone = 2; H.fFocus = 0; sound_focus(); return 1; }
+      if (H.cur + d >= 0 && H.cur + d < H.ntab) { H.cur += d; H.idx = 0; tween_set(&H.gridY, 0); timer_start(&H.swap, 0.6f); focus_moved(); sound_focus(); }
+      return 1;
+    }
     if (k == K_DOWN || k == K_OK) { if (n) { H.zone = 0; focus_moved(); } return 1; }
     return 1; }
+  if (!n) { if (k == K_UP && H.ntab) { H.zone = 1; sound_focus(); } return 1; }
   int i0 = H.idx;
   if (k == K_RIGHT) { if ((H.idx % COLS) < COLS - 1 && H.idx + 1 < n) H.idx++; }
   else if (k == K_LEFT) { if (H.idx % COLS) H.idx--; }
@@ -168,17 +366,19 @@ int hub_key(int k) {
   return 1;
 }
 static void tile_focus(int i, int b) { (void)b; if (!H.open) return; if (H.zone != 0 || H.idx != i) { H.zone = 0; H.idx = i; H.focusAt = app_now(); H.tunedFor = -1; H.ptrHold = 1; } }
+static void star_act(int i, int b) { (void)b; if (!H.open || H.leaving) return; const Tab *t = cur_tab(); if (!t || i < 0 || i >= t->n) return; H.zone = 0; H.idx = i; toggle_fav(t->p[i]); }
 static void tab_pick(int i, int b) { (void)b; if (!H.open || i >= H.ntab) return; if (H.cur != i) { H.cur = i; H.idx = 0; tween_set(&H.gridY, 0); timer_start(&H.swap, 0.6f); } H.zone = 1; }
 
 /* ---- tick ---- */
 void hub_tick(float dt) {
-  tween_tick(&H.a, dt); tween_tick(&H.gridY, dt); tween_tick(&H.tabX, dt); timer_tick(&H.swap, dt);
+  tween_tick(&H.a, dt); tween_tick(&H.gridY, dt); tween_tick(&H.tabX, dt); tween_tick(&H.fA, dt); timer_tick(&H.swap, dt);
+  H.fScroll += (H.fScrollTo - H.fScroll) * fminf(1.0f, dt * 18.0f);
   if (!H.open) return;
   if (H.okDown && !H.holdFired && H.open && app_hold_k(H.okAt) >= 1) { H.holdFired = 1; H.okDown = 0; open_streams(); return; }
   if (H.leaving && lpk_can_return(H.tab[H.cur].n > H.idx ? H.tab[H.cur].p[H.idx]->id : "")) H.leaving = 0; /* grown from its preview: the hub stays under it, its box to come back to */
   if (H.leaving && player_open() && (player_art_full() || app_now() - H.leaveAt > 3)) { H.leaving = 0; } /* covered by the player: it stays under it, so Back from the channel comes back here */
   else if (H.leaving && !player_open() && app_now() - H.leaveAt > 0.4) { H.leaving = 0; H.a.v = 0; tween_set(&H.a, 0); hub_close(); return; } /* (the channel did not open: gone, as before) */
-  { int tot = 0; for (int c = 0; c < live_catalogs(); c++) { int n = live_catalog(c, NULL, NULL); if (n > 0) tot += n; } if (tot != H.liveN) build(); } /* the catalogs came in */
+  { static unsigned ver; if (live_version() != ver) { ver = live_version(); build(); } } /* the catalogs came in, or changed (channels.ini edited: the same count can be other channels) */
   int row = H.idx / COLS; if (!H.ptrHold) tween_to(&H.gridY, -row * PITCH, 0.28f, EASE_ROW); /* the focused row right under the pills (the one above gone, never half under them) */
   { const LiveCh *f = focused(); if (H.inPlayer && f && H.zone == 0 && strcmp(f->id, H.playing) && !live_reach(f->id) && app_now() - H.focusAt > 0.6 && !live_card()->tuning) { Item it; live_item(f, &it); live_peek(&it); } }
   /* (over a channel: OK switches to another; from Home: the preview box plays the focused one, see hub_draw_body) */
@@ -215,7 +415,9 @@ static void tile(const LiveCh *it, float x, float y, int f, float k, int playing
     if (st > 0) live_dot(x + 18, y + 18, 5);
     else if (st < 0) { gfx_circle(x + 18, y + 18, 9, RGBA(12, 11, 17, 170)); gfx_ring(x + 18 - 6, y + 18 - 6, 12, 12, 6, 1.6f, WHITE_A(150)); for (int q = 0; q <= 6; q++) { float t = q / 6.f; gfx_circle(x + 18 - 5 + 10 * t, y + 18 + 5 - 10 * t, 1.0f, WHITE_A(170)); } }
     gfx_opacity_pop(); }
-  if (live_pinned(it->id)) { gfx_circle(x + TW - 22, y + 22, 15, RGBA(12, 11, 17, 190)); icon_draw("star", x + TW - 32, y + 12, 20, RGB(0xf5, 0xc5, 0x18)); } /* a favourite: its star */
+  { int fav = live_pinned(it->id); float sx = x + TW - 22, sy = y + 22;
+    gfx_circle(sx, sy, 15, RGBA(12, 11, 17, fav ? 210 : f ? 185 : 140));
+    icon_draw(fav ? "star" : "star_outline", sx - 10, sy - 10, 20, fav ? RGB(0xf5, 0xc5, 0x18) : WHITE_A(f ? 240 : 175)); } /* filled gold star when favorited, outline when not */
   if (playing) { gfx_rrect(x + TW - 46, y + TH - 34, 34, 24, 8, RGBA(12, 11, 17, 190)); eq_bars(x + TW - 40, y + TH - 30, 16, ACC2); }
   if (f) { gfx_ring_out(x, y, TW, TH, 18, 3, ACC2); float hp = H.inPlayer ? (H.okDown && !H.holdFired ? app_hold_k(H.okAt) : 0) : app_hold_progress(); if (hp > 0) hold_trace_draw(x, y, TW, TH, 18, ease_apply(EASE_IN_OUT, hp)); } /* (held: the line runs round it, as on Home) */
   gfx_scale_pop();
@@ -226,6 +428,7 @@ static void hub_draw_body(void);
 static void reach_mark(float x, float y, const char *id) {
   static float k3[3]; static char kid[SB_ID]; if (id && strcmp(kid, id)) { snprintf(kid, sizeof kid, "%s", id); k3[0] = k3[1] = k3[2] = 0; } /* (from nothing for each channel) */
   int st = id ? live_reach(id) : 0; if (id && (H.inPlayer ? !strcmp(id, H.playing) : !strcmp(id, lpk_full_id()))) st = 1;
+  if (!st && !live_checks_on()) st = 2; /* (no check running: no "Checking…") */
   live_mark(x, y, 1, 0, k3, st);
 }
 /* opened from Home: a channel switching on, a bright line across the middle, then it opens up and the hub is in it */
@@ -281,7 +484,10 @@ static void hub_draw_body(void) {
     for (int w = hasPrev ? 0 : 1; w < 2 && f; w++) { const LiveCh *c = w ? &curC : &prevC; float k = w ? xf : 1 - xf; if (k <= 0.003f) continue; float y2 = ly0 + (w ? 10 * (1 - xf) : -6 * xf);
       gfx_opacity_push(k); float lw, lh; GLuint t; if (fit_logo(art_of(c), 360, 130, &lw, &lh, &t)) { float fa = gfx_tex_fade(t); gfx_image(t, lx, y2 + 130 - lh, lw, lh, 0, WHITE_A((int)(255 * fa)), 0, 0, 1, 1); } y2 += 130 + 24; /* (its place kept while it comes: the words never jump; it fades in, at the place's foot) */
       text_draw(c->name, lx, y2, 52, 800, WHITE_A(255), -0.8f, mw, ALIGN_LEFT); y2 += text_line_height(52) + 10;
-      const char *where = H.cur < H.ntab ? H.tab[H.cur].name : ""; text_draw(where, lx, y2, 25, 600, WHITE_A(170), 0, mw, ALIGN_LEFT); y2 += text_line_height(25) + 22;
+      char sub[160];
+      if (H.freeOnly && c->country[0]) snprintf(sub, sizeof sub, "%s · %s · %s", c->country, c->genre[0] ? c->genre : T("General"), c->chType[0] ? c->chType : T("Live TV"));
+      else snprintf(sub, sizeof sub, "%s", H.cur < H.ntab ? H.tab[H.cur].name : "");
+      text_draw(sub, lx, y2, 25, 600, WHITE_A(170), 0, mw, ALIGN_LEFT); y2 += text_line_height(25) + 22;
       gfx_opacity_pop(); if (w) ly = y2; }
     if (f) { /* the line under it fades in whenever what it says changes */
       { int sk = lpk_state(f->id, NULL, 0) * 4 + (live_reach(f->id) < 0) + (H.inPlayer && live_card()->tuning) * 2; static int lastK = -99; static char lastId[SB_ID]; static double kAt;
@@ -309,7 +515,7 @@ static void hub_draw_body(void) {
     gfx_opacity_pop(); }
   /* the catalogs: quiet words, the chosen one on a pill tinted with the accent that glides to it; with the focus on
      them, that pill fills with the accent. Each name carries its count, fainter */
-  { float x = 120 + H.tabX.v, ty = 574, th = 50; gfx_clip_push(80, ty - 24, SB_W - 160, th + 48); int fz = H.zone == 1; float dt = app_dt(); (void)dt;
+  { float x = 120 + H.tabX.v, ty = 574, th = 50; gfx_clip_push(80, ty - 24, H.freeOnly ? 740.0f : SB_W - 160, th + 48); int fz = H.zone == 1; float dt = app_dt(); (void)dt;
     float wsel = 0, xsel = 0;
     for (int i = 0; i < H.ntab; i++) { char cn[16]; snprintf(cn, sizeof cn, "%d", H.tab[i].n); float nw = text_width(H.tab[i].name, 22, 700, 0), cw = text_width(cn, 19, 600, 0.4f), w = 26 + nw + 10 + cw + 26;
       H.tabPx[i] = x - H.tabX.v; H.tabW[i] = w; if (i == H.cur) { xsel = x; wsel = w; } x += w + 8; }
@@ -345,25 +551,114 @@ static void hub_draw_body(void) {
       text_draw(cn, px + 26 + nw + 10, ty + th / 2 - text_line_height(19) / 2, 19, 600, col_alpha(tc, sel ? 0.62f : 0.5f), 0.4f, 0, ALIGN_LEFT);
       gfx_offset_pop(); gfx_opacity_pop(); hit_add(px, ty, w, th, tab_pick, NULL, i, 0); }
     gfx_clip_pop();
-    if (H.cur < H.ntab) { float r = H.tabPx[H.cur] + H.tabW[H.cur], want = r > SB_W - 160 ? -(r - (SB_W - 160)) : 0; if (H.tabPx[H.cur] + want < 120) want = 120 - H.tabPx[H.cur]; tween_to(&H.tabX, want, 0.25f, EASE_ROW); } }
+    if (H.cur < H.ntab) { float r = H.tabPx[H.cur] + H.tabW[H.cur], want = r > SB_W - 160 ? -(r - (SB_W - 160)) : 0; if (H.tabPx[H.cur] + want < 120) want = 120 - H.tabPx[H.cur]; tween_to(&H.tabX, want, 0.25f, EASE_ROW); }
+    if (H.freeOnly) {
+      float rx = SB_W - 120.0f;
+      if (any_filter_on()) {
+        const char *rl = T("Reset"); float pw = text_width(rl, 20, 600, 0) + 52.0f; rx -= pw;
+        int foc = H.zone == 2 && H.fFocus == 3;
+        lglass_shell(rx, ty, pw, th, th * 0.5f, foc ? acc_a(0.32f) : RGBA(255, 255, 255, 16), foc ? 1.25f : 1.0f);
+        if (foc) lglass_accent(rx, ty, pw, th, th * 0.5f, 0.9f);
+        icon_draw("close", rx + 14.0f, ty + (th - 16.0f) * 0.5f, 16.0f, foc ? WHITE_A(255) : WHITE_A(190));
+        text_draw(rl, rx + 36.0f, ty + (th - text_line_height(20)) * 0.5f - 1.0f, 20, foc ? 700 : 600, foc ? WHITE_A(255) : WHITE_A(205), 0, pw - 48.0f, ALIGN_LEFT);
+        hit_add(rx, ty, pw, th, filt_pill_focus, filt_pill_act, 3, 0);
+        rx -= 12.0f;
+      }
+      for (int i = 2; i >= 0; i--) {
+        char lbl[72]; filt_label(i, lbl, sizeof lbl);
+        float pw = fminf(270.0f, fmaxf(126.0f, text_width(lbl, 21, 700, 0) + 60.0f));
+        rx -= pw; H.fPillX[i] = rx; H.fPillW[i] = pw;
+        int act = (i == 0 && H.fCountry[0]) || (i == 1 && H.fType[0]) || (i == 2 && H.fGenre[0]);
+        int foc = (H.zone == 2 && H.fFocus == i) || (H.fOpen && H.fWhich == i);
+        lglass_shell(rx, ty, pw, th, th * 0.5f, foc ? acc_a(0.32f) : act ? acc_a(0.18f) : RGBA(255, 255, 255, 16), foc ? 1.25f : 1.0f);
+        if (foc) lglass_accent(rx, ty, pw, th, th * 0.5f, 0.9f);
+        else if (act) lglass_tint(rx, ty, pw, th, th * 0.5f, ACC, 0.4f);
+        text_draw(lbl, rx + 18.0f, ty + (th - text_line_height(21)) * 0.5f - 1.0f, 21, foc || act ? 700 : 600, foc ? WHITE_A(255) : act ? WHITE_A(245) : WHITE_A(200), 0, pw - 50.0f, ALIGN_LEFT);
+        icon_draw("peek_down", rx + pw - 30.0f, ty + (th - 18.0f) * 0.5f, 18.0f, foc || act ? WHITE_A(235) : WHITE_A(155));
+        hit_add(rx, ty, pw, th, filt_pill_focus, filt_pill_act, i, 0);
+        rx -= 12.0f;
+      }
+      int curN = H.cur < H.ntab ? H.tab[H.cur].n : 0;
+      char cb[32]; snprintf(cb, sizeof cb, "%d %s", curN, curN == 1 ? T("channel") : T("channels"));
+      text_draw(cb, rx - 184.0f, ty + (th - text_line_height(20)) * 0.5f - 1.0f, 20, 600, WHITE_A(135), 0, 178.0f, ALIGN_RIGHT);
+    } }
   /* the grid */
   const Tab *l = cur_tab(); float gx = (SB_W - (COLS * TW + (COLS - 1) * TGAP)) / 2;
   gfx_clip_push(0, GRID_TOP - 24, SB_W, SB_H - GRID_TOP + 24); /* (under the pills, never behind them; room for a held tile's line) */
-  if (l) { static float fk[1024]; float dt = app_dt();
+  if (l) { static float fk[4096]; float dt = app_dt();
     { const char *ids[32], *tys[32]; int nv = 0; const LiveCh *fc = focused(); if (fc) { ids[nv] = fc->id; tys[nv++] = fc->type; } /* the channels on screen, the focused one first: tried in the background */
       for (int i = 0; i < l->n && nv < 32; i++) { float y = GRID_TOP + (i / COLS) * PITCH + H.gridY.v; if (y > SB_H || y + PITCH < GRID_TOP - 40) continue; if (l->p[i] == fc) continue; ids[nv] = l->p[i]->id; tys[nv++] = l->p[i]->type; }
       if (H.open && !H.leaving) live_probe_visible(ids, tys, nv); }
     for (int pass = 0; pass < 2; pass++) for (int i = 0; i < l->n; i++) { int isf = i == H.idx && H.zone == 0; if (isf != pass) continue;
-      int row = i / COLS, col = i % COLS; float y = GRID_TOP + row * PITCH + H.gridY.v; if (y > SB_H || y + PITCH < GRID_TOP - 40) { if (i < 1024) fk[i] = 0; continue; }
+      int row = i / COLS, col = i % COLS; float y = GRID_TOP + row * PITCH + H.gridY.v; if (y > SB_H || y + PITCH < GRID_TOP - 40) { if (i < 4096) fk[i] = 0; continue; }
       int vr = row - (int)floorf(-H.gridY.v / PITCH + 0.01f); if (vr < 0) vr = 0; float d = (vr * COLS + col) * 0.018f; d = d > 0.3f ? 0.3f : d; /* (in one after another, by where they sit on screen) */
       float e = ((H.swap.on ? H.swap.t : 99) - d) / 0.25f; e = e < 0 ? 0 : e > 1 ? 1 : e; e = ease_apply(EASE_CSS_EASEOUT, e); /* (every one ends whole: never left part-faded) */
-      float k = 0; if (i < 1024) { fk[i] += ((isf ? 1.f : 0.f) - fk[i]) * fminf(1, dt * 12); k = fk[i]; }
+      float k = 0; if (i < 4096) { fk[i] += ((isf ? 1.f : 0.f) - fk[i]) * fminf(1, dt * 12); k = fk[i]; }
       float x = gx + col * (TW + TGAP); gfx_opacity_push(e); gfx_offset_push(0, 16 * (1 - e));
       if (!hskip("tiles")) tile(l->p[i], x, y, isf, k, H.inPlayer ? !strcmp(l->p[i]->id, H.playing) : !strcmp(l->p[i]->id, lpk_full_id()));
-      gfx_offset_pop(); gfx_opacity_pop(); hit_add(x, y, TW, TH, tile_focus, NULL, i, 0); } }
+      gfx_offset_pop(); gfx_opacity_pop(); hit_add(x, y, TW, TH, tile_focus, NULL, i, 0);
+      { float s = 1 + 0.07f * k, cx = x + TW / 2, cy = y + TH / 2; float sx = cx + (TW / 2 - 22) * s, sy = cy + (-TH / 2 + 22) * s, sr = 18 * s;
+        hit_add(sx - sr, sy - sr, sr * 2, sr * 2, tile_focus, star_act, i, 0); } } }
   { static XLine xl; static WlSlot ws; static unsigned gen; static int had; int empty = !l || !l->n; if (had && empty) gen++; had = !empty; /* (a light line over it while the list comes, core/waitlines) */
-    if (empty) xline_draw_w(&xl, xline_wait(&ws, gen, T("Loading channels…"), 1, WL_LIVE, WL_ACT_NONE, 0), SB_W / 2, GRID_TOP + 80, 27, 600, 0, WHITE_A(170), 0, ALIGN_CENTER); else xl.cur[0] = xl.old[0] = 0; }
+    if (empty) { if (l && any_filter_on()) { text_draw(!strcmp(l->name, T("Favorites")) ? T("No matching favorite channels") : T("No channels match these filters"), SB_W / 2, GRID_TOP + 80, 27, 600, WHITE_A(170), 0, SB_W - 240, ALIGN_CENTER); xl.cur[0] = xl.old[0] = 0; }
+      else if (l && !strcmp(l->name, T("Favorites"))) { text_draw(T("No favorite channels yet"), SB_W / 2, GRID_TOP + 80, 27, 600, WHITE_A(170), 0, SB_W - 240, ALIGN_CENTER); xl.cur[0] = xl.old[0] = 0; }
+      else xline_draw_w(&xl, xline_wait(&ws, gen, T("Loading channels…"), 1, WL_LIVE, WL_ACT_NONE, 0), SB_W / 2, GRID_TOP + 80, 27, 600, 0, WHITE_A(170), 0, ALIGN_CENTER); }
+    else xl.cur[0] = xl.old[0] = 0; }
   gfx_clip_pop();
+  if (H.freeOnly && (H.fOpen || H.fA.v > 0.004f) && H.fN > 0) {
+    float fa = H.fA.v;
+    int w = H.fWhich; if (w < 0 || w > 2) w = 0;
+    float visN = (float)(H.fN < FMAX_VIS ? H.fN : FMAX_VIS);
+    float pad = 8.0f, footH = H.fN > FMAX_VIS ? 28.0f : 0.0f, mh = visN * FROW_H + pad * 2.0f + footH;
+    float mw = 280.0f;
+    for (int i = 0; i < H.fN; i++) { float tw = text_width(H.fOpts[i], 21, 600, 0) + 112.0f; if (tw > mw) mw = tw; }
+    if (mw > 420.0f) mw = 420.0f;
+    float mx = H.fPillX[w];
+    if (mx + mw > SB_W - 120.0f) mx = SB_W - 120.0f - mw;
+    if (mx < 120.0f) mx = 120.0f;
+    float my = 574.0f + 50.0f + 10.0f + (1.0f - fa) * -8.0f;
+    if (H.fOpen) {
+      hit_act(0, 0, SB_W, 572.0f, filt_outside_act, 0, 0);
+      hit_act(0, GRID_TOP, SB_W, SB_H - GRID_TOP, filt_outside_act, 0, 0);
+      hit_shield(mx, my, mw, mh);
+    }
+    gfx_opacity_push(fa);
+    gfx_shadow(mx, my, mw, mh, 18.0f, 18.0f, BLACK_A(130));
+    gfx_rrect(mx, my, mw, mh, 18.0f, RGBA(19, 18, 28, 245));
+    lglass_shell(mx, my, mw, mh, 18.0f, RGBA(28, 26, 40, 210), 1.0f);
+    gfx_clip_push(mx, my + pad, mw, visN * FROW_H);
+    const char *curSel = w == 0 ? H.fCountry : w == 1 ? H.fType : H.fGenre;
+    for (int i = 0; i < H.fN; i++) {
+      float ry = my + pad + i * FROW_H - H.fScroll;
+      if (ry + FROW_H < my + pad || ry > my + pad + visN * FROW_H) continue;
+      int foc = i == H.fIdx;
+      int sel = i == 0 ? !curSel[0] : !strcmp(H.fOpts[i], curSel);
+      if (foc) {
+        gfx_rrect(mx + 8.0f, ry + 2.0f, mw - 20.0f, FROW_H - 4.0f, 10.0f, acc_a(0.32f));
+        lglass_accent(mx + 8.0f, ry + 2.0f, mw - 20.0f, FROW_H - 4.0f, 10.0f, 0.7f);
+      } else if (sel) {
+        gfx_rrect(mx + 8.0f, ry + 2.0f, mw - 20.0f, FROW_H - 4.0f, 10.0f, RGBA(255, 255, 255, 14));
+      }
+      float ty2 = ry + (FROW_H - text_line_height(21)) * 0.5f - 1.0f;
+      if (sel) icon_draw("check", mx + 16.0f, ry + (FROW_H - 18.0f) * 0.5f, 18.0f, ACC);
+      text_draw(H.fOpts[i], mx + 42.0f, ty2, 21, foc || sel ? 700 : 500, foc ? WHITE_A(255) : sel ? WHITE_A(245) : WHITE_A(205), 0, mw - 114.0f, ALIGN_LEFT);
+      char cb[16]; snprintf(cb, sizeof cb, "%d", H.fCnts[i]);
+      text_draw(cb, mx + mw - 66.0f, ty2, 18, 600, foc ? WHITE_A(215) : WHITE_A(115), 0, 46.0f, ALIGN_RIGHT);
+      if (H.fOpen) hit_add(mx + 4.0f, fmaxf(my + pad, ry), mw - 8.0f, FROW_H, filt_opt_focus, filt_opt_act, i, 0);
+    }
+    gfx_clip_pop();
+    if (H.fN > FMAX_VIS) {
+      float listH = visN * FROW_H, maxS = H.fN * FROW_H - listH;
+      float thumbH = fmaxf(28.0f, listH * (listH / (H.fN * FROW_H)));
+      float thumbY = my + pad + (maxS > 0.0f ? (H.fScroll / maxS) * (listH - thumbH) : 0.0f);
+      gfx_rrect(mx + mw - 8.0f, my + pad, 3.0f, listH, 1.5f, RGBA(255, 255, 255, 20));
+      gfx_rrect(mx + mw - 8.0f, thumbY, 3.0f, thumbH, 1.5f, RGBA(255, 255, 255, 110));
+      float fy = my + pad + listH + 2.0f;
+      icon_draw("peek_down", mx + mw * 0.5f - 9.0f, fy + 4.0f, 18.0f, WHITE_A(160));
+      if (H.fOpen) hit_act(mx + 8.0f, fy, mw - 16.0f, footH, filt_page_act, 1, 0);
+    }
+    gfx_opacity_pop();
+  }
   if (out) { gfx_offset_pop(); gfx_scale_pop(); }
   gfx_opacity_pop();
 }

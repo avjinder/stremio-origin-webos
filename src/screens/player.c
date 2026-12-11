@@ -3,6 +3,7 @@
 #include "screens/board.h"
 #include "core/scrobble.h"
 #include "core/live.h"
+#include "core/nowplaying.h"
 #include "screens/livepeek.h"
 #include "screens/livehub.h"
 #include "ui/spoil.h"
@@ -1858,6 +1859,7 @@ void player_key(int k, int down) {
   if (P.mode == 0 && live_title() && P.seekT < 0) { /* a channel: the channel keys switch (the yellow key or the Channels button: the hub), Left / Right bring the controls (nothing to seek); Down as ever */
     if ((k == K_CH_UP || k == K_CH_DOWN) && live_lineup_n() > 1) { live_zap(k == K_CH_UP ? 1 : -1); return; }
     if (k == K_OK && live_catalogs() > 0) { hub_from_player(); return; } /* OK: the channels */
+    if ((k == K_LEFT || k == K_RIGHT) && live_lineup_n() > 1) { live_zap(app_mirror_key(k) == K_RIGHT ? 1 : -1); return; } /* Left / Right: the previous / next channel of the list it was opened from (nothing to seek on a channel) */
     if (k == K_LEFT || k == K_RIGHT) { show_osd(0); return; } }
   if (P.mode == 0) {
     if (k == K_OK) { if (P.seekT >= 0) commit_ok(); else if (P.prompt.k) prompt_go(P.prompt.idx); else { toggle(); show_osd(0); } return; }
@@ -1981,7 +1983,7 @@ static void roll_draw(float cx, float y, float lh, uint32_t col) {
     if (b) text_draw(b, mx, y + dy * t, 25, 600, col_alpha(col, 1 - t), 0, 0, ALIGN_CENTER);
     if (a) text_draw(a, mx, y - dy * (1 - t), 25, 600, col_alpha(col, t), 0, 0, ALIGN_CENTER); }
 }
-static void draw_osd(void); static void draw_tray(void); static void live_card_draw(void);
+static void draw_osd(void); static void draw_tray(void); static void live_card_draw(void); static void radio_draw(void); static int sound_only(void);
 /* another source or episode from inside the player: the controls as they are on screen at that moment, taken ONCE as
    a picture, fade off as the controls do (.2 s) while the art comes back over them (.45 s); freed once gone */
 static GfxTarget handSnap; static Mo handA;
@@ -2415,6 +2417,7 @@ void player_away(int behind) {
   if (!P.open || P.closing) return;
   awayHold = 1; if (!paused() && video_state() == VID_PLAYING) { video_pause(); save_progress(1); fprintf(stderr, "[player] behind another app: paused at %.0f s\n", video_time()); } }
 void player_tick(float dt) {
+  np_watch(P.open && !P.closing && sound_only() ? P.url : NULL); /* (a radio channel playing: what it plays now, read in the background; anything else: nothing read) */
   if (awayHold && (!P.open || P.closing)) awayHold = 0;
   if (awayHold && video_state() == VID_PLAYING) { extern int app_behind(void); if (app_behind()) { video_pause(); save_progress(1); fprintf(stderr, "[player] behind another app: held as it started\n"); } }
   status_tick(); pw_tick(); ps_tick(); if (getenv("SB_PREV_LOG")) sp_dev_log(); { static double npAt; if (now_() - npAt > 1) { npAt = now_(); np_tick(); } }
@@ -3176,6 +3179,7 @@ void player_draw(void) {
 #endif
       if (lpk_take_back(P.id)) { keepVideo = 1; finish_close(); return; } close_player(0, 0); }
     return; }
+  radio_draw();
   zap_shade();
   if (P.live && P.artA.v < 0.999f) { prev_shade(); draw_osd(); if (stripT >= 0 && seekK.v > 0.01f && !live_bcast()) prev_strip(stripT, stripFrom, 1); draw_tray(); } /* (the previews over the controls, under a tray) */
   else if (P.quiet && P.mode != 6) live_card_draw(); /* switching channels, nothing running yet: the corner pill alone */
@@ -3408,4 +3412,54 @@ static void dly_draw(void) {
     const char *m = P.subDelay > 0 ? T("Subtitles later") : P.subDelay < 0 ? T("Subtitles earlier") : T("Subtitle delay");
     text_draw(m, vx + VW / 2, cy + 18, 20, 600, WHITE_A(160), 0.3f, VW, ALIGN_CENTER); }
   gfx_offset_pop(); gfx_opacity_pop();
+}
+
+/* ---- an audio channel: no picture, so its name in the middle and, when the station says, what it plays now in the
+   bottom left (core/nowplaying.c). Told apart by what plays: a live channel playing with no picture size ---- */
+static int sound_only(void) { return P.open && P.live && live_title() && !P.failed && video_state() == VID_PLAYING && video_width() <= 0; }
+static void radio_draw(void) {
+  static float a, na, ca, lay; static char shown[256], cur[512]; char t[256] = "", cv[512] = "";
+  int on = sound_only() && P.artA.v < 0.5f, has = on && np_title(t, sizeof t), hasCv = on && np_cover(cv, sizeof cv);
+  float dt = app_dt(); a += ((on ? 1.f : 0.f) - a) * fminf(1, dt * 5);
+  if (has && strcmp(t, shown)) { if (na < 0.05f) snprintf(shown, sizeof shown, "%s", t); else has = 0; } /* (a new title: the old one fades out, then the new one in) */
+  na += ((has ? 1.f : 0.f) - na) * fminf(1, dt * 4); if (!on) shown[0] = 0;
+  /* the song's cover (core/nowplaying.c: Deezer, else iTunes): the old one fades out, the new one in once its picture is in */
+  if (strcmp(cv, cur) && ca < 0.05f) snprintf(cur, sizeof cur, "%s", cv);
+  GLuint ct = cur[0] ? img_get_shaped(cur, 460, 460, 24, 1) : 0, bt = cur[0] ? img_get_shaped(cur, 480, 270, 0, 11) : 0; /* (the cover, its corners rounded; the same blurred, for the page) */
+  int showCv = ct && !strcmp(cv, cur) && hasCv; ca += ((showCv ? 1.f : 0.f) - ca) * fminf(1, dt * 4);
+  lay += ((cur[0] && (hasCv || ca > 0.05f) ? 1.f : 0.f) - lay) * fminf(1, dt * 4); /* (with a cover: the name moves under it) */
+  if (!on) { cur[0] = 0; }
+  if (a < 0.01f) return;
+  gfx_opacity_push(a);
+  gfx_rrect_v(0, 0, SB_W, SB_H, 0, RGB(30, 24, 48), RGB(10, 9, 14)); /* (its own page: no picture comes, and on the Mac the last one shown would stay behind) */
+  if (bt && ca > 0.01f) { gfx_image(bt, 0, 0, SB_W, SB_H, 0, RGBA(255, 255, 255, (int)(150 * ca)), 0, 0, 1, 1); gfx_rect(0, 0, SB_W, SB_H, RGBA(8, 7, 12, (int)(120 * ca))); } /* the cover, blurred and darkened, as the page */
+  const float CV = 460, cvY = SB_H / 2 - 320;
+  if (ct && ca > 0.01f) { gfx_opacity_push(ca); gfx_image(ct, SB_W / 2 - CV / 2, cvY, CV, CV, 0, WHITE_A(255), 0, 0, 1, 1); gfx_ring(SB_W / 2 - CV / 2, cvY, CV, CV, 24, 1, WHITE_A(40)); gfx_opacity_pop(); }
+  /* two layouts, one fading into the other as a cover comes or goes (lay 0..1): with a cover, the song under it and the
+     channel in the bottom corner; without, the channel in the middle and the song in the corner */
+  float x = app_rtl() ? SB_W - 64 : 64; int al = app_rtl() ? ALIGN_RIGHT : ALIGN_LEFT;
+  const char *sep = shown[0] ? strstr(shown, " - ") : NULL; char artist[256] = ""; const char *song = shown;
+  if (sep) { snprintf(artist, sizeof artist, "%.*s", (int)(sep - shown), shown); song = sep + 3; } /* "Artist - Title": the title first, the artist under it */
+  if (lay < 0.99f) { gfx_opacity_push(1 - lay); /* no cover: as before */
+    float cy = SB_H / 2 - 70;
+    text_draw(P.name, SB_W / 2, cy, 76, 800, WHITE_A(240), 0, SB_W - 240, ALIGN_CENTER);
+    { const char *lb = T("Live radio"); float tw = text_width(lb, 22, 700, 1.2f), lx = SB_W / 2 - (tw + 22) / 2, y = cy + 106;
+      gfx_circle(lx + 6, y + 13, 6, RGB(0xef, 0x3b, 0x3b)); text_draw(lb, lx + 22, y, 22, 700, WHITE_A(160), 1.2f, 0, ALIGN_LEFT); }
+    if (na > 0.01f && shown[0]) { gfx_opacity_push(na);
+      text_draw(T("Now playing"), x, SB_H - 156, 22, 700, WHITE_A(140), 1.2f, 0, al);
+      if (sep) { text_draw(song, x, SB_H - 124, 36, 800, WHITE_A(240), 0, SB_W * 0.6f, al); text_draw(artist, x, SB_H - 78, 26, 600, WHITE_A(170), 0, SB_W * 0.6f, al); }
+      else text_draw(shown, x, SB_H - 118, 36, 800, WHITE_A(240), 0, SB_W * 0.6f, al);
+      gfx_opacity_pop(); }
+    gfx_opacity_pop(); }
+  if (lay > 0.01f) { gfx_opacity_push(lay); /* a cover: the song under it, the channel in the corner */
+    float ty = cvY + CV + 40;
+    if (na > 0.01f && shown[0]) { gfx_opacity_push(na);
+      text_draw(song, SB_W / 2, ty, 52, 800, WHITE_A(245), 0, SB_W - 240, ALIGN_CENTER);
+      if (sep) text_draw(artist, SB_W / 2, ty + 70, 32, 600, WHITE_A(185), 0, SB_W - 240, ALIGN_CENTER);
+      gfx_opacity_pop(); }
+    { const char *lb = T("Live radio"); float tw = text_width(lb, 22, 700, 1.2f), lx = app_rtl() ? x - tw - 22 : x;
+      gfx_circle(lx + 6, SB_H - 143, 6, RGB(0xef, 0x3b, 0x3b)); text_draw(lb, lx + 22, SB_H - 156, 22, 700, WHITE_A(150), 1.2f, 0, ALIGN_LEFT); }
+    text_draw(P.name, x, SB_H - 120, 36, 800, WHITE_A(235), 0, SB_W * 0.6f, al);
+    gfx_opacity_pop(); }
+  gfx_opacity_pop();
 }

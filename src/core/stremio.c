@@ -11,9 +11,11 @@
 #include "core/json.h"
 #include "core/i18n.h"
 #include "core/addons.h"
+#include "core/mychannels.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 #include <strings.h>
 #include <time.h>
 #include <zlib.h>
@@ -88,7 +90,19 @@ void sb_logout(void) {
 static unsigned adGen; static int adGenOk; /* (see addon_gen) */
 void sb_forget_local(void) { if (scrobble_state() != TRAKT_OFF) scrobble_unlink(); tw_forget(); /* (Trakt goes with the account: connected under it, never left for the next one) */ store_remove("authKey"); store_remove("user"); store_remove("addons"); store_remove("lib"); store_remove("streams"); store_flush(); lib_invalidate(); adGenOk = 0; }
 /* addons */
-cJSON *sb_addons(void) { cJSON *a = store_node("addons"); return cJSON_IsArray(a) ? a : NULL; }
+/* your own channels (core/mychannels.c: channels.ini made into an addon's answers on this device): an addon of this
+   device only. It is added to the list here and never sent anywhere: the account's list (and every other device's)
+   stays as it was, and a sync from the account leaves it in place. An edit of the file gives it a new address (the
+   file's time in it): the old entry is swapped for the new one and everything keyed on the addons starts over */
+static int is_builtin(const cJSON *a) { return !strncmp(js_str(a, "transportUrl", ""), "file://", 7) && !strcmp(js_str(js_obj(a, "manifest"), "id", ""), MYCH_ADDON_ID); }
+cJSON *sb_addons(void) {
+  const cJSON *b = mych_addon(); cJSON *a = store_node("addons");
+  if (!cJSON_IsArray(a)) { if (!b) return NULL; store_set_node("addons", cJSON_CreateArray()); a = store_node("addons"); if (!cJSON_IsArray(a)) return NULL; } /* (no list yet: a new install, the account not synced, signed out: the channels are this device's and show all the same) */ int at = -1, i = 0; const cJSON *x;
+  cJSON_ArrayForEach(x, a) { if (is_builtin(x)) at = i; i++; }
+  if (at >= 0 && (!b || strcmp(js_str(cJSON_GetArrayItem(a, at), "transportUrl", ""), js_str(b, "transportUrl", "")))) { cJSON_DeleteItemFromArray(a, at); at = -1; adGenOk = 0; } /* (gone, or made again) */
+  if (b && at < 0) { cJSON_AddItemToArray(a, cJSON_Duplicate(b, 1)); adGenOk = 0; } /* (last, after the account's) */
+  return a;
+}
 /* a number for the addons as they are set up now (their addresses, which carry their configuration): the title
    pages kept in memory and on disk belong to one; set up again on any device, the old copies are not used (an addon
    that puts streams in its title pages would hand out the old configuration's, which it calls obsolete) */
@@ -112,13 +126,15 @@ static void on_addons(int st, const unsigned char *b, size_t n, void *ud) {
   int changed = 0; addAdded = addRemoved = 0;
   if (!got || !cJSON_GetArraySize(got)) { changed = -1; fprintf(stderr, "[addons] sync failed (%d%s)\n", st, j ? ", no addon list" : ""); } /* no answer: said so, never "up to date" */
   else {
-    char *next = cJSON_PrintUnformatted(got); cJSON *cur = sb_addons(); char *curs = cur ? cJSON_PrintUnformatted(cur) : NULL;
+    /* the account's own list against what is kept, the built-in channel list (this device's only) left out of both */
+    char *next = cJSON_PrintUnformatted(got); cJSON *cur = NULL; { cJSON *k = store_node("addons"); if (cJSON_IsArray(k)) { const cJSON *a; cur = cJSON_CreateArray(); cJSON_ArrayForEach(a, k) if (!is_builtin(a)) cJSON_AddItemToArray(cur, cJSON_Duplicate(a, 1)); } }
+    char *curs = cur ? cJSON_PrintUnformatted(cur) : NULL;
     if (!curs || strcmp(curs, next)) {
       const cJSON *a; cJSON_ArrayForEach(a, got) if (!cur || !has_addon(cur, js_str(a, "transportUrl", ""))) addAdded++;
       if (cur) cJSON_ArrayForEach(a, cur) if (!has_addon(got, js_str(a, "transportUrl", ""))) addRemoved++;
       store_set_node("addons", cJSON_Duplicate(got, 1)); store_flush(); changed = 1; adGenOk = 0; }
     fprintf(stderr, "[addons] sync: %d on the account, %d added, %d removed%s\n", cJSON_GetArraySize(got), addAdded, addRemoved, changed ? "" : ", nothing changed");
-    free(next); free(curs);
+    free(next); free(curs); cJSON_Delete(cur);
   }
   net_json_free(j); if (x->cb) x->cb(changed, x->ud); free(x);
 }
@@ -137,12 +153,12 @@ static void def_set(CatalogDef *d, const char *title, const char *type, const ch
 /* every installed catalog a board can show, in addon order (as the official board): one asked with nothing chosen,
    or with the first option of each required property (Cinemeta's "year" with this year); never one that needs a
    search or a list of ids. from: how many to pass over first */
-static int board_defs(CatalogDef *out, int max, int from) {
+static int board_defs_of(CatalogDef *out, int max, int from, int liveOnly) {
   int n = 0, seen = 0; cJSON *a = sb_addons(); const cJSON *ad; if (!a) return 0; int ai = 0;
   cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad)) { ai++; continue; } const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat; char base[512]; addon_base(ad, base, sizeof base); int ci = 0;
     if (cats) cJSON_ArrayForEach(cat, cats) {
       const char *ctype = js_str(cat, "type", NULL), *cid = js_str(cat, "id", NULL); char ex[200];
-      if (ctype && cid && *ctype && *cid && addon_cat_default_extra(cat, ex, sizeof ex) == 0 && seen++ >= from && n < max) {
+      if (ctype && cid && *ctype && *cid && (!liveOnly || !strcmp(ctype, "tv")) && addon_cat_default_extra(cat, ex, sizeof ex) == 0 && seen++ >= from && n < max) {
         CatalogDef *d = &out[n++]; const char *nm = js_str(cat, "name", ""); char title[96], key[48], path[512], te[96], ie[300];
         snprintf(title, sizeof title, "%s%s%s", nm, *nm ? " · " : "", type_label(ctype)); snprintf(key, sizeof key, "a%d_%d", ai, ci);
         addon_urlenc(ctype, te, sizeof te); addon_urlenc(cid, ie, sizeof ie); snprintf(path, sizeof path, "%s/catalog/%s/%s", base, te, ie);
@@ -151,6 +167,10 @@ static int board_defs(CatalogDef *out, int max, int from) {
     ai++; }
   return n;
 }
+static int board_defs(CatalogDef *out, int max, int from) { return board_defs_of(out, max, from, 0); }
+/* Live TV's catalogs (type tv) alone: taken from Home's list they were cut off by its size (an account with 40 addons
+   offers 130 catalogs and more, and this device's channels come last) */
+int sb_live_defs(CatalogDef *out, int max) { return board_defs_of(out, max, 0, 1); }
 /* Home: every installed catalog, in the addons' order (it showed the first 8 and dropped the rest) */
 int sb_home_defs(CatalogDef *out, int max) {
   int n = board_defs(out, max, 0);
@@ -254,7 +274,7 @@ int sb_disc_genres(char (*out)[48], int max, const char *type) {
   return n;
 }
 void sb_meta_line(const cJSON *m, char *out, size_t cap) {
-  const char *rel = js_str(m, "releaseInfo", NULL); char yr[32] = ""; if (rel) copy_str(yr, sizeof yr, rel); else { double y = js_num(m, "year", 0); if (y) snprintf(yr, sizeof yr, "%d", (int)y); else copy_str(yr, sizeof yr, js_str(m, "year", "")); }
+  const char *rel = js_str(m, "releaseInfo", NULL); char yr[96] = ""; /* (a live channel's "country|genre|type" is longer than a year) */ if (rel) copy_str(yr, sizeof yr, rel); else { double y = js_num(m, "year", 0); if (y) snprintf(yr, sizeof yr, "%d", (int)y); else copy_str(yr, sizeof yr, js_str(m, "year", "")); }
   const char *rt = js_str(m, "runtime", ""); const cJSON *ir = cJSON_GetObjectItemCaseSensitive(m, "imdbRating"); char irs[16] = "";
   if (cJSON_IsNumber(ir)) snprintf(irs, sizeof irs, "%.1f", ir->valuedouble); else if (cJSON_IsString(ir) && ir->valuestring[0]) copy_str(irs, sizeof irs, ir->valuestring);
   snprintf(out, cap, "%s%s%s%s%s%s", yr, (*yr && (*rt || *irs)) ? "   " : "", rt, (*rt && *irs) ? "   " : "", *irs ? "IMDb " : "", irs);
@@ -976,7 +996,8 @@ static int stream_parse(Stream *o, const cJSON *s, const char *addon) {
   else if (url && *url) { if (strlen(url) >= sizeof o->url) { fprintf(stderr, "[streams] %s: a %u-byte address is too long to keep, left out\n", addon, (unsigned)strlen(url)); return 0; } copy_str(o->url, sizeof o->url, url); } /* cut short it would only ever 404 */
   else if (yt && *yt) snprintf(o->url, sizeof o->url, "ytid:%s", yt); /* played through the trailers' YouTube path */
   else if (ih && *ih) { const cJSON *fi = cJSON_GetObjectItemCaseSensitive(s, "fileIdx"); int o2 = cJSON_IsNumber(fi) ? snprintf(o->url, sizeof o->url, "p2p://%s/%d?", ih, (int)fi->valuedouble) : snprintf(o->url, sizeof o->url, "p2p://%s/?", ih);
-    const cJSON *src = js_arr(s, "sources"), *t; int nt = 0; if (src) cJSON_ArrayForEach(t, src) { if (nt >= 12 || !cJSON_IsString(t)) continue; if (!strncmp(t->valuestring, "tracker:", 8)) { char e[512]; urlenc(t->valuestring + 8, e, sizeof e); o2 += snprintf(o->url + o2, sizeof o->url - o2, "%str=%s", nt ? "&" : "", e); nt++; } }
+    if (strlen(ih) != 40 || o2 < 0 || o2 >= (int)sizeof o->url) return 0; /* (an infoHash is 40 hex characters: anything else is not one) */
+    const cJSON *src = js_arr(s, "sources"), *t; int nt = 0; if (src) cJSON_ArrayForEach(t, src) { if (nt >= 12 || !cJSON_IsString(t)) continue; if (!strncmp(t->valuestring, "tracker:", 8)) { char e[512]; urlenc(t->valuestring + 8, e, sizeof e); int w = snprintf(o->url + o2, sizeof o->url - o2, "%str=%s", nt ? "&" : "", e); if (w < 0 || o2 + w >= (int)sizeof o->url) { o->url[o2] = 0; break; } /* (the trackers that fit whole: never past the end) */ o2 += w; nt++; } }
     o->p2p = 1; }
   else if (ext && *ext) copy_str(o->ext, sizeof o->ext, ext); /* a web page (or a stremio:// link): another device opens it */
   else return 0;

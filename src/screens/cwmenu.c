@@ -214,13 +214,13 @@ static Screen menu = { NULL, NULL, key, tick, draw, NULL, NULL, NULL };
 void cwmenu_fx_lib(int added, const Item *it) { app_overlay_keep(&menu); fx_start(added ? 1 : 2, added ? "plus" : "minus", T(added ? "Added to Library" : "Removed from Library")); if (it) sb_poster_of(it, FX.poster, sizeof FX.poster); }
 void cwmenu_show(const Item *it) {
   if (it && !strcmp(it->type, "collection")) { app_card_shake(); return; } /* a collection has no menu (OK opens it): held, the card shakes softly, nothing more */
-  if (live_type(it->type) && strcmp(it->id, LIVE_ALL_ID) && hub_on()) { /* a channel held in All channels: its streams, to pick one (play and favourite have their keys there) */
+  if (live_type(it->type) && !live_is_hub_card(it->id) && hub_on()) { /* a channel held in All channels: its streams, to pick one (play and favourite have their keys there) */
     streams_show(it->type, it->id, it->id, it->name, NULL); return; } /* (the sheet alone, over the hub: no title page for a channel) */
   float fx, fy, fw, fh, fr; int held = hold_trace_rect(&fx, &fy, &fw, &fh, &fr);
   if (it->ep) { revpanel_show(it, 0, held ? fx : 0, held ? fy : 0, held ? fw : 0, held ? fh : 0, held ? fr : 0); return; } /* an episode held: its reviews, with the menu's options among them */
   M.from[0] = held ? fx : 0; M.from[1] = held ? fy : 0; M.from[2] = held ? fw : 0; M.from[3] = held ? fh : 0; M.from[4] = held ? fr : 0;
   float cur = M.closing ? M.out.v : M.open ? M.op.v : 0;
-  if (!strcmp(it->id, LIVE_ALL_ID)) return; /* (the All channels card: nothing to choose) */
+  if (live_is_hub_card(it->id)) return; /* (the All channels card: nothing to choose) */
   if (app_overlay != &menu) M.under = app_overlay; M.it = *it; M.open = 1; M.closing = 0; M.idx = 0; M.n = 0; app_overlay = &menu;
   snprintf(M.kind, sizeof M.kind, "%s", T(!strcmp(it->type, "series") ? "Series" : "Movie"));
   M.sub[0] = 0; const char *c = strrchr(it->videoId, ':');

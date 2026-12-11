@@ -214,8 +214,9 @@ int text_init(const char *assetDir, float surfaceScale) {
   sscale = surfaceScale;
   snprintf(assetBase, sizeof assetBase, "%s", assetDir);
   snprintf(p, sizeof p, "%s/fonts/InterVariable.ttf", assetDir); fontLen[0] = read_file(p, &fontData[0]);
+  if (!fontLen[0]) { fprintf(stderr, "[text] no font at %s (the assets folder is found from the folder the app starts in; SB_ASSETS names it)\n", p); return 0; }
   snprintf(p, sizeof p, "%s/fonts/NotoSansArabic.ttf", assetDir); fontLen[1] = read_file(p, &fontData[1]);
-  if (!fontLen[0]) { fprintf(stderr, "[text] no font at %s\n", p); return 0; }
+  if (!fontLen[1]) fprintf(stderr, "[text] no font at %s: Arabic will not show\n", p);
   if (!(mainSet.inter = font_get(FAM_LATIN, 400))) return 0;
   uf = hb_unicode_funcs_get_default(); fb_init();
   if (!getenv("SB_TEXT_SYNC")) { pthread_t th; if (!pthread_create(&th, NULL, text_worker, NULL)) { pthread_detach(th); textThread = 1; } } /* SB_TEXT_SYNC: everything on the drawing thread (for comparison) */

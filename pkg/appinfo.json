@@ -1,10 +1,10 @@
 {
-  "id": "tv.stremioorigin.app",
+  "id": "tv.palantir.app",
   "version": "1.1.1",
-  "vendor": "Stremio Origin",
+  "vendor": "Palantir",
   "type": "native",
   "main": "stremioorigin",
-  "title": "Stremio Origin",
+  "title": "Palantir",
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
   "bgImage": "bgImage.png",

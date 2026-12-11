@@ -308,13 +308,25 @@ void best_facts(const Stream *s, const TvCaps *c, double mbps, double durMin, Be
    carries without buffering: a file's average bitrate (its size over the running time) plus 30% headroom must
    fit the speed measured when the setting was switched on. The first resolution with such a stream wins (its
    best one); when nothing fits anywhere, the lightest stream at the TV's resolution. */
+/* an addon's notice dressed as a stream, not a film: its name or title says the addon itself is broken (a configuration
+   gone out of date, a key refused). Comet's "[❌] Comet ⚠️ OBSOLETE CONFIGURATION, PLEASE RE-CONFIGURE" scored as a direct
+   file and was played first, an error every time. The list still shows it (the user can read why); the pick never takes it */
+static int addon_notice(const Stream *s) {
+  char raw[1100], t[1100]; snprintf(raw, sizeof raw, "%s %s", s->name, s->title);
+  if (strstr(raw, "[\xe2\x9d\x8c]")) return 1; /* "[❌]": Comet's mark for no working service behind it (a bare ❌ is left alone: some addons may mark playable streams with it) */
+  lower(raw, t, sizeof t);
+  static const char *const SAYS[] = { "obsolete configuration", "re-configure", "reconfigure", "invalid configuration", "configuration expired",
+    "invalid api key", "invalid debrid", "debrid key invalid", "api key invalid", "subscription expired", "premium expired", "not premium" };
+  for (size_t i = 0; i < sizeof SAYS / sizeof SAYS[0]; i++) if (strstr(t, SAYS[i])) return 1;
+  return 0;
+}
 const Stream *best_pick(const Stream *const *list, int n, double durMin, const TvCaps *c, double mbps, BestRate *out) {
   if (!c) { c = best_caps(); if (!c) c = &FALLBACK; }
   if (mbps < 0) mbps = best_net_mbps();
   if (durMin <= 0) durMin = 100;
   int mx = c->maxRes ? c->maxRes : 1080;
   BestRate *rs = n > 0 ? malloc(n * sizeof *rs) : NULL; int *tk = n > 0 ? malloc(n * sizeof *tk) : NULL, m = 0;
-  for (int i = 0; i < n; i++) { int res = 0; if (!list[i] || !list[i]->url[0] || !rate(list[i], c, mbps, durMin, &rs[m], &res)) continue; tk[m++] = res == mx ? 0 : 1 + (mx - res); }
+  for (int i = 0; i < n; i++) { int res = 0; if (!list[i] || !list[i]->url[0] || addon_notice(list[i]) || !rate(list[i], c, mbps, durMin, &rs[m], &res)) continue; tk[m++] = res == mx ? 0 : 1 + (mx - res); }
   { /* what can play here first: a picture this TV won't decode (nodec: AV1 without its decoder) is left out while anything
        else can play (the resolution tiers below took such a file at the TV's own resolution over a playable one a tier
        down: a stream that never starts). Sound it can't decode (mute: DTS / TrueHD) stays a soft preference only: it is

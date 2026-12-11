@@ -4,6 +4,7 @@
 #include "screens/btrailer.h"
 #include "core/notify.h"
 #include "core/live.h"
+#include "screens/livehub.h"
 #include "ui/livewall.h"
 #include "screens/livepeek.h"
 #include "screens/saver.h"
@@ -49,7 +50,7 @@
 #define META_PX 25
 /* cp: each card's resolved picture and words beside its item (cpSt 0 not yet, 1 final, 2 its translation may still
    come); pf: the ranges last fetched ahead (per call site), fetched again only when they move or a picture changes */
-typedef struct { char title[96]; ItemList items; int col, wide, label, hidden, closing, filt, round, grid; double moveAt; float moveOff; short oldIdx[48]; /* moveAt: its cards gliding from where they were (oldIdx: each one's place before, -1 new; moveOff: the row's scroll then) */ /* grid: one line of Discover's listing (no title) */ /* round: Home's live row (badges) */ /* filt: Discover's filter strip */ float hk; double closeAt; Tween off, a; FocusPop pop; int popCol; Nudge nudge; double locAt;
+typedef struct { char title[96]; ItemList items; int col, wide, label, hidden, closing, filt, round, grid, sub, pair; /* pair: a row shown in two lines (both lines: their cards a size down, so both fit under the hero) */ /* sub: the second line of the row above (Continue Watching in two lines): no title, scrolled with it */ double moveAt; float moveOff; short oldIdx[48]; /* moveAt: its cards gliding from where they were (oldIdx: each one's place before, -1 new; moveOff: the row's scroll then) */ /* grid: one line of Discover's listing (no title) */ /* round: Home's live row (badges) */ /* filt: Discover's filter strip */ float hk; double closeAt; Tween off, a; FocusPop pop; int popCol; Nudge nudge; double locAt;
   Item *gone; short goneIdx[8]; int ngone, opening; double goneAt, openAt; float goneOff; /* cards just taken out: fading and shrinking where they stood (the row's scroll then) as the rest glide into their places; opening: a row just come, growing in */
   CardPrep *cp; unsigned char *cpSt; int ncp; unsigned cpGen, cpLg; int pf[3][2]; unsigned char pfWait[3];
   /* a catalog that pages: where its next page starts (the items its addon sent so far), one page asked at a time */
@@ -61,7 +62,7 @@ typedef struct { char id[SB_ID], type[24], name[256], metaName[256], metaLine[96
 typedef struct { unsigned ver, lg; int spot, discName, discDesc, homeName; MetaParts mp; } HeroLay;
 typedef struct {
   int kind;                       /* 0 home, 1 disc */
-  Row rows[MAXROWS]; int n, rowIdx, built; unsigned gen, libVer;
+  Row rows[MAXROWS]; int n, rowIdx, built; unsigned gen, libVer, liveVer;
   /* Discover's spotlight: this year's films and the trending series, alternating; it moves on every 4 s */
   Item feat[NFEAT]; int nfeat, featIdx, featOn, featLoad, featGotM, featGotS; ItemList featM, featS; double featAt, featArmAt; int swDir; /* featArmAt: when its timer started (the current dot fills up to featAt); swDir: the way the last move went */
   Tween spotY, rowsA, spotA, dotsA, dotW[NFEAT]; int heroSpot, dotsWant; double dotsGo; char scoped[SB_ID];
@@ -82,9 +83,9 @@ static int filtOn(Board *b) { return b->kind == 1 && !b->featOn && b->rowIdx >= 
 static int spotLike(Board *b) { return spotOn(b) || filtOn(b); } /* the spotlight stays up: on it, or on the strip under its dots */ /* the spotlight has the focus (its titles may still be on the way) */
 static int focusOn(Board *b) { return cur() == b && !topNav.active && !spotOn(b); }
 #define RD_D 178.0f /* a live badge's diameter */
-static float card_w(const Row *r) { return r->round ? RD_D : r->wide ? RW_W : r->grid ? GC_W : RC_W; }
-static float card_h(const Row *r) { return r->round ? RD_D : r->wide ? RW_H : r->grid ? GC_H : RC_H; }
-static float row_h(const Row *r) { if (r->filt) return FILT_H; if (r->grid) return 18 + card_h(r) + 34; return (18 + text_line_height(31) + 26 + card_h(r) + 34 + (r->round ? 44 : 0)) * (r->closing || r->opening ? r->hk : 1); } /* (a live badge: its name under it) */ /* (a row closing: its height goes as the ones under it move up) */
+static float card_w(const Row *r) { return r->round ? RD_D : r->wide ? (r->pair ? RW_W * 0.8f : RW_W) : r->grid ? GC_W : RC_W; }
+static float card_h(const Row *r) { return r->round ? RD_D : r->wide ? (r->pair ? RW_H * 0.8f : RW_H) : r->grid ? GC_H : RC_H; }
+static float row_h(const Row *r) { if (r->filt) return FILT_H; if (r->grid) return 18 + card_h(r) + 34; if (r->sub) return (card_h(r) + 34) * (r->closing || r->opening ? r->hk : 1); return (18 + text_line_height(31) + 26 + card_h(r) + 34 + (r->round ? 44 : 0)) * (r->closing || r->opening ? r->hk : 1); } /* (a live badge: its name under it) */ /* (a row closing: its height goes as the ones under it move up) */
 static float step_of(const Row *r) { return card_w(r) + RGAP; }
 static int grid_cols(void) { return (int)((SB_W - 96 + RGAP) / (GC_W + RGAP)); }
 static float row_x0(const Row *r) { if (!r->grid) return 48; int n = grid_cols(); return (SB_W - (n * (GC_W + RGAP) - RGAP)) / 2; } /* (the grid centred under the centred strip) */
@@ -149,9 +150,17 @@ static void closing_row(Board *b, const KeptRow *kp, int nk, const char *title, 
   const KeptRow *k = kept_row(kp, nk, title); if (!k || !k->nwas) return; Row *z = row_add(b, title, wide, 0); if (!z) return;
   z->hidden = 0; z->closing = 1; z->closeAt = app_now(); z->hk = 1; z->round = round; row_ghosts(z, k, NULL); }
 static void board_cw_row(Board *b, const KeptRow *kp, int nk) {
-  ItemList cw; if (lib_cw_items(&cw) > 0) { Row *r = row_add(b, "Continue Watching", 1, 0); if (r) { r->items = cw; r->hidden = 0; } else itemlist_clear(&cw); } else { itemlist_clear(&cw); closing_row(b, kp, nk, "Continue Watching", 1, 0); }
+  ItemList cw; if (lib_cw_items(&cw) > 0) { Row *r = row_add(b, "Continue Watching", 1, 0);
+    if (r && cw.n > 1) { /* two lines, a column at a time: 1 on top, 2 under it, 3 on top...: the newest stay together on the left */
+      ItemList top = { calloc((size_t)(cw.n + 1) / 2 + 1, sizeof(Item)), 0, 0 }, bot = { calloc((size_t)cw.n / 2 + 1, sizeof(Item)), 0, 0 };
+      if (top.items && bot.items) { for (int i = 0; i < cw.n; i++) { if (i % 2) bot.items[bot.n++] = cw.items[i]; else top.items[top.n++] = cw.items[i]; }
+        itemlist_clear(&cw); r->items = top; r->hidden = 0; Row *z = row_add(b, "Continue Watching \xc2\xb7 2", 1, 0); if (z) { z->items = bot; z->hidden = 0; z->sub = 1; z->pair = 1; r->pair = 1; } else itemlist_clear(&bot); }
+      else { free(top.items); free(bot.items); r->items = cw; r->hidden = 0; } }
+    else if (r) { r->items = cw; r->hidden = 0; } else itemlist_clear(&cw); }
+  else { itemlist_clear(&cw); closing_row(b, kp, nk, "Continue Watching", 1, 0); }
   ItemList up; if (notify_upcoming(&up) > 0) { Row *r = row_add(b, "Upcoming episodes", 1, 0); if (r) { r->items = up; r->hidden = 0; } else itemlist_clear(&up); } else closing_row(b, kp, nk, "Upcoming episodes", 1, 0); /* the library's series airing in the next two weeks */
   ItemList lv; if (b->kind == 0 && live_band(&lv) > 0) { Row *r = row_add(b, "Live TV", 0, 0); if (r) { r->items = lv; r->hidden = 0; r->round = 1; } else itemlist_clear(&lv); } else { itemlist_clear(&lv); if (b->kind == 0) closing_row(b, kp, nk, "Live TV", 0, 1); } /* a live addon installed: All channels, the pinned, a few more */
+  ItemList fc; if (b->kind == 0 && live_free_band(&fc) > 0) { Row *r = row_add(b, "Free Channels", 0, 0); if (r) { r->items = fc; r->hidden = 0; r->round = 1; } else itemlist_clear(&fc); } else { itemlist_clear(&fc); if (b->kind == 0) closing_row(b, kp, nk, "Free Channels", 0, 1); } /* Free-TV/IPTV channels */
 }
 /* ---- Discover's listing: the catalog chosen in the strip, asked with its genre, as lines of posters; its next page
    asked as the focus nears the end ---- */
@@ -220,7 +229,7 @@ static void disc_merge(void) {
 }
 /* a member that never answers: the others are shown without it after 5 s (from the board's tick) */
 static void disc_wait_tick(void) { if (!DS.nm || !DS.askAt || app_now() - DS.askAt < 5) return; int late = 0; for (int i = 0; i < DS.nm; i++) if (!DS.has[i]) { DS.has[i] = 1; DS.mMore[i] = 0; late = 1; } DS.askAt = 0; if (late) disc_merge(); }
-static void grid_carry(Board *b, int from, int to) { if (from < 0 || to < 0 || from >= b->n || to >= b->n || !b->rows[from].grid || !b->rows[to].grid) return; Row *t = &b->rows[to]; int c = b->rows[from].col; t->col = c < t->items.n ? c : t->items.n - 1; } /* (the listing's lines: straight up and down, the column kept) */
+static void grid_carry(Board *b, int from, int to) { if (from < 0 || to < 0 || from >= b->n || to >= b->n) return; if (!(b->rows[from].grid && b->rows[to].grid) && !(b->rows[to].sub && to == from + 1) && !(b->rows[from].sub && from == to + 1)) return; /* (and the two lines of a row in two: the same column) */ Row *t = &b->rows[to]; int c = b->rows[from].col; t->col = c < t->items.n ? c : t->items.n - 1; } /* (the listing's lines: straight up and down, the column kept) */
 static void disc_more(Board *b) { if (b->kind != 1 || !DS.more || DS.paging || app_now() < DS.pageAt || b->rowIdx < b->n - 3) return;
   if (DS.nm == 1) { DS.paging = 1; sb_catalog_page(&DS.m[0], DS.mSkip[0], on_disc_page1, DUD(0)); return; }
   int asked = 0; for (int i = 0; i < DS.nm; i++) if (DS.mMore[i] && DS.used[i] >= DS.part[i].n - grid_n()) { DS.mWait[i] = 1; asked = 1; sb_catalog_page(&DS.m[i], DS.mSkip[i], on_disc_page, DUD(i)); } /* (the members running low) */
@@ -357,7 +366,7 @@ static void logos_ahead(Board *b, int force) {
     for (int c = r->col - 2; c <= r->col + 8; c++) { if (c < 0 || c >= r->items.n) continue; logo_src(&r->items.items[c], lu, sizeof lu); if (lu[0]) img_prefetch_pri(lu, 520, 175); } }
 }
 /* a channel or All channels: no film details to wait for, a logo worth waiting for (never its name first), slower softer fades */
-static int hero_live(const Item *it) { return live_type(it->type) || !strcmp(it->id, LIVE_ALL_ID); }
+static int hero_live(const Item *it) { return live_type(it->type) || live_is_hub_card(it->id); }
 static float fade_out(const Board *b) { return hero_live(&b->hero) ? 0.20f : 0.12f; }
 static float fade_in(const Board *b) { return hero_live(&b->hero) ? 0.34f : 0.20f; }
 static double logo_wait(const Item *it) { return hero_live(it) ? 2.0 : 1.1; }
@@ -546,9 +555,9 @@ static void hero_draw(Board *b) {
   if (b->kind == 0) { /* a live title: the channels' wall behind the hero (faded in and out on its own) */
     static float lk; static double lt; double now = app_now(); float dt = lt > 0 ? (float)(now - lt) : 0; lt = now; if (dt > 0.1f) dt = 0.1f;
     { const Item *f = cur() == b ? focused_of(b) : NULL; /* a channel's hero up: its preview plays in the box on the right */
-      if (f && live_type(f->type) && strcmp(f->id, LIVE_ALL_ID) && !topNav.active && !app_overlay && !saver_on()) /* (the focused channel, its hero or not: back from the player it plays on) */ lpk_want(f, app_rtl() ? 64 : SB_W - 64 - LPK_W, LPK_Y, LPK_W, LPK_H); }
+      if (f && live_type(f->type) && !live_is_hub_card(f->id) && !topNav.active && !app_overlay && !saver_on()) /* (the focused channel, its hero or not: back from the player it plays on) */ lpk_want(f, app_rtl() ? 64 : SB_W - 64 - LPK_W, LPK_Y, LPK_W, LPK_H); }
     int live = b->heroSet && live_type(b->view.type); /* (the title shown) */ lk += ((float)live - lk) * fminf(1, dt * 5); if (lk > 0.003f) livewall_hero(lk);
-    { const Item *f = cur() == b && !topNav.active ? focused_of(b) : NULL; int ch = f && live_type(f->type) && strcmp(f->id, LIVE_ALL_ID); /* the preview box: in its place while channels are focused (its own fade, never the hero's), the focused one's logo in it */
+    { const Item *f = cur() == b && !topNav.active ? focused_of(b) : NULL; int ch = f && live_type(f->type) && !live_is_hub_card(f->id); /* the preview box: in its place while channels are focused (its own fade, never the hero's), the focused one's logo in it */
       static float bxa; static Item last; if (ch) last = *f; bxa += ((ch ? 1.f : 0.f) - bxa) * fminf(1, dt * 6);
       if (bxa > 0.003f && last.id[0]) { char lu[512]; sb_logo_of(&last, lu, sizeof lu); lpk_draw(last.id, lu, app_rtl() ? 64 : SB_W - 64 - LPK_W, LPK_Y, LPK_W, LPK_H, 28, bxa, RGB(22, 20, 30), RGB(12, 11, 17)); } } } /* (the box over the wall) */
   if (!b->heroSet) return; float a = b->heroA.v; if (a <= 0.001f && !(b->kind == 1 && b->heroSpot)) return;
@@ -559,20 +568,26 @@ static void hero_draw(Board *b) {
   gfx_opacity_push(a * ra); gfx_offset_push(0, ry);
   int rtl = app_rtl(); float x = rtl ? SB_W - HERO_X : HERO_X, y = HERO_Y; int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   HeroView *v = &b->view; HeroLay *hl = hero_lay(b); float lw, lh; GLuint lt;
-  if (!strcmp(v->id, LIVE_ALL_ID)) { /* All channels: LIVE and what is in it, its wordmark, a line under */
-    int tot = 0, nc = live_catalogs(); for (int c = 0; c < nc; c++) { int n = live_catalog(c, NULL, NULL); if (n > 0) tot += n; }
+  if (live_is_hub_card(v->id)) { /* All channels / Free Channels opener: LIVE and what is in it, its wordmark, a line under */
+    int freeCard = !strcmp(v->id, LIVE_FREE_ALL_ID);
+    int tot = 0, nc = live_catalogs();
+    if (freeCard) { for (int c = 0; c < nc; c++) { const char *tt; int n = live_catalog(c, &tt, NULL); if (n > 0 && tt && !strcmp(tt, "Free Channels \xc2\xb7 tv")) { tot = n; nc = 1; break; } } }
+    else { for (int c = 0; c < nc; c++) { int n = live_catalog(c, NULL, NULL); if (n > 0 && !live_catalog_free(c)) tot += n; } }
     /* over the words: LIVE with its breathing dot, then what is in it */
     static float lw; static unsigned lg; if (!lw || lg != i18n_gen()) { lg = i18n_gen(); lw = text_width(T("LIVE"), 24, 800, 4.0f); }
     float lh = text_line_height(24), pu = 0.5f + 0.5f * sinf((float)app_now() * 3.0f), dx = rtl ? x - 8 : x + 8;
     gfx_circle(dx, y + lh / 2, 8 + 7 * pu, RGBA(0xff, 0x3b, 0x3b, (int)(70 * (1 - pu)))); gfx_circle(dx, y + lh / 2, 8, RGB(0xff, 0x3b, 0x3b));
     float lx = rtl ? x - 30 : x + 30; text_draw(T("LIVE"), lx, y, 24, 800, WHITE_A(255), 4.0f, 0, align);
     char nb[16], cb[16], line[160]; snprintf(nb, sizeof nb, "%d", tot); snprintf(cb, sizeof cb, "%d", nc);
-    snprintf(line, sizeof line, "%s  ·  %s", T1("{n} channels", "n", nb), nc == 1 ? T("1 catalog") : T1("{n} catalogs", "n", cb));
+    if (freeCard) snprintf(line, sizeof line, "%s", T1("{n} channels", "n", nb));
+    else snprintf(line, sizeof line, "%s  ·  %s", T1("{n} channels", "n", nb), nc == 1 ? T("1 catalog") : T1("{n} catalogs", "n", cb));
     { static XLine xl; static WlSlot ws; static unsigned gen; static int had; if (had && !tot) gen++; had = tot > 0; /* (a light line over "Loading channels…" while they come, core/waitlines; the count crossfades in) */
       xline_draw_w(&xl, tot ? line : xline_wait(&ws, gen, T("Loading channels…"), 1, WL_LIVE, WL_ACT_NONE, 0), rtl ? lx - lw - 22 : lx + lw + 22, y + lh / 2 - text_line_height(26) / 2, 26, 500, 0.5f, WHITE_A(190), HERO_W, align); }
     y += lh + 14;
-    y += livewall_word(x, y, 112, HERO_W, align) + 18;
-    text_draw(T("All your live add-ons, in one place."), x, y, DESC_PX, 400, WHITE_A(204), 0, HERO_W, align);
+    if (freeCard) { text_draw(T("FREE CHANNELS"), x, y, 112, 900, WHITE_A(255), -2.8f, HERO_W, align); y += text_line_height(112) + 18;
+      text_draw(T("All free-to-air channels, in a full-screen grid."), x, y, DESC_PX, 400, WHITE_A(204), 0, HERO_W, align); }
+    else { y += livewall_word(x, y, 112, HERO_W, align) + 18;
+      text_draw(T("All your live add-ons, in one place."), x, y, DESC_PX, 400, WHITE_A(204), 0, HERO_W, align); }
     gfx_offset_pop(); gfx_opacity_pop(); return; }
   gfx_opacity_push(ta);
   { int hasLogo = logo_fit(v->logo, 480, 150, &lw, &lh, &lt); float la, na; hx_step(0, v->id, hasLogo, !v->wait, &la, &na); /* (the name and the art crossfade: hx_step) */
@@ -583,11 +598,12 @@ static void hero_draw(Board *b) {
   if (live_type(v->type)) { /* a channel: its logo and its state under it (live_mark: LIVE once a stream of it works, Off air when none does), nothing else */
     static float k3[3]; static char kid[SB_ID]; if (strcmp(kid, v->id)) { snprintf(kid, sizeof kid, "%s", v->id); k3[0] = k3[1] = k3[2] = 0; } /* each channel's mark from nothing: it fades in once its own try says, never the last one's */
     { const char *ids[1] = { v->id }, *tys[1] = { v->type }; live_probe_visible(ids, tys, 1); } /* (tried now, not only once its preview starts) */
-    y += 28; float cw = live_mark(x, y, 1.28f, rtl, k3, live_reach(v->id)), ch = 36 * 1.28f, cx0 = rtl ? x - cw : x;
+    y += 28; int rst = live_reach(v->id); if (!rst && !live_checks_on()) rst = 2; /* (no check running: no "Checking…") */
+    float cw = live_mark(x, y, 1.28f, rtl, k3, rst), ch = 36 * 1.28f, cx0 = rtl ? x - cw : x;
     const char *cat = live_catalog_of(v->id); char cb[96] = ""; /* where it comes from, quietly, beside it (its catalog's name, not its type) */
     if (cat) { snprintf(cb, sizeof cb, "%s", cat); char *d = strrchr(cb, '\xc2'); size_t n = strlen(cb);
       if (d && (!strcmp(d, "\xc2\xb7 tv") || !strcmp(d, "\xc2\xb7 channel"))) { *d = 0; n = strlen(cb); while (n && cb[n - 1] == ' ') cb[--n] = 0; } }
-    if (cb[0]) text_draw(cb, rtl ? cx0 - 22 : cx0 + cw + 22, y + ch / 2 - text_line_height(26) / 2, 26, 500, WHITE_A(175), 0.3f, HERO_W - cw - 22, align);
+    if (cb[0]) { float gap = cw > 0 ? 22 : 0; text_draw(cb, rtl ? cx0 - gap : cx0 + cw + gap, y + ch / 2 - text_line_height(26) / 2, 26, 500, WHITE_A(175), 0.3f, HERO_W - cw - gap, align); } /* (no mark: the name in its place) */
     gfx_opacity_pop(); gfx_offset_pop(); gfx_opacity_pop(); return; } /* (the box is drawn on its own, above) */
   y += 20; meta_draw_p(&hl->mp, x, y, WHITE_A(255), align); y += text_line_height(META_PX) > 34 ? text_line_height(META_PX) : 34;
   y += 16; text_draw_wrapped(v->desc, x, y, HERO_W, 3, DESC_PX, 400, WHITE_A(204), 0, align, DESC_LH);
@@ -597,8 +613,8 @@ static void hero_draw(Board *b) {
 
 /* ---- the screen ---- */
 static void board_enter_k(Board *b) {
-  int fresh = !b->built || (b->kind == 0 && b->libVer != lib_version()), keep = b->n > 0;
-  if (fresh) { keepItems = b->built && keep; b->built = 1; b->libVer = lib_version(); load_catalog_rows(b, b->kind == 1, keep); keepItems = 0; } /* (built before: only the library moved) */
+  int fresh = !b->built || (b->kind == 0 && (b->libVer != lib_version() || b->liveVer != live_version())), keep = b->n > 0;
+  if (fresh) { keepItems = b->built && keep; b->built = 1; b->libVer = lib_version(); b->liveVer = live_version(); load_catalog_rows(b, b->kind == 1, keep); keepItems = 0; } /* (built before: only the library or live channels moved) */
   if (b->kind == 1) { feat_fill(b); feat_arm(b); /* (the rows are where they stay: nothing lowered or dimmed on arrival) */ } /* arriving on the spotlight: the rows start where they will rest (no slide down after) */
   if (app_splash_done) timer_start(&b->fade, 0.5f); /* every switch to this tab: the rows rise in one after another (row_in) */
   for (int i = 0; i < b->n; i++) { slide_row(&b->rows[i]); tween_set(&b->rows[i].off, b->rows[i].off.to); }
@@ -636,6 +652,8 @@ static void move_h(Board *b, int dir) {
   r->col = dir > 0 ? (r->col + 1 < r->items.n ? r->col + 1 : r->col) : (r->col > 0 ? r->col - 1 : 0);
   if (r->col == old) { nudge_start(&r->nudge, dir > 0 ? K_RIGHT : K_LEFT); return; } /* the row's end */
   slide_row(r); hero_soon(b, 150); row_more(b, b->rowIdx);
+  { int o = r->sub ? b->rowIdx - 1 : (b->rowIdx + 1 < b->n && b->rows[b->rowIdx + 1].sub ? b->rowIdx + 1 : -1); /* (a row in two lines: the other one at the same place) */
+    if (o >= 0) { Row *z = &b->rows[o]; z->col = r->col < z->items.n ? r->col : z->items.n - 1; tween_to(&z->off, r->off.to, 0.18f, EASE_ROW); } }
 }
 static void spot_leave(Board *b) { b->featOn = 0; b->featAt = 0; if (b->scoped[0]) { b->scoped[0] = 0; accent_scope(NULL, NULL, NULL); } }
 static int board_key(Board *b, int k) {
@@ -669,10 +687,13 @@ static const Item *focused_cur(void) { Board *b = cur(); return b ? focused_of(b
 static void card_focus(int r, int c) { Board *b = cur(); if (!b || r >= b->n) return; Row *row = &b->rows[r]; if (c >= row->items.n) return; int was = topNav.active; if (!was && !spotOn(b) && r == b->rowIdx && c == row->col) return;
   if (!b->ptrHold) { b->ptrHold = 1; b->holdRow = spotOn(b) ? -1 : b->rowIdx; } /* pointed at: highlighted where it is, nothing slides or scrolls under the hand */
   topNav.active = 0; if (spotOn(b)) spot_leave(b); b->rowIdx = r; row->col = c; if (row->popCol != c) { row->popCol = c; focus_pop(&row->pop); } hero_soon(b, 150); row_more(b, r); }
+void board_refresh_quiet(void);
 static void board_tick(float dt) {
   disc_wait_tick();
   for (int k = 0; k < 2; k++) { Board *bb = &boards[k]; double now = app_now(); for (int i = 0; i < bb->n; i++) { Row *r = &bb->rows[i]; if (r->retryAt > 0 && now >= r->retryAt && r->hasDef) { r->retryAt = 0; sb_catalog(&r->def, on_catalog, tok(bb, i)); } } } /* (rows that had no answer: asked again) */
-  Board *b = cur(); if (!b) return; tween_tick(&FL.a, dt); if (FL.open && !filtOn(b)) filt_close(); if (b->kind == 1) filt_live(b);
+  Board *b = cur(); if (!b) return;
+  if (b->kind == 0 && b->built && b->liveVer != live_version()) board_refresh_quiet();
+  tween_tick(&FL.a, dt); if (FL.open && !filtOn(b)) filt_close(); if (b->kind == 1) filt_live(b);
   timer_tick(&b->fade, dt); nudge_tick(&b->nudge, dt);
   if (b->kind == 1) { int sp = spotOn(b), hs = b->heroSet && b->heroSpot;
     /* the rows lower and dim with the spotlight's face (it changes while the hero is invisible); its dots come with it */
@@ -692,14 +713,14 @@ static void board_tick(float dt) {
   hero_tick(b, dt); logos_ahead(b, 0);
   /* the rows above the focused one scroll out of the way and fade as they go (0.14 s); only the focused row and
      the next one are shown, a row coming into view fades in (0.28 s) */
-  int base = b->ptrHold ? b->holdRow : b->rowIdx, fo = focusOn(b) && base >= 0, vi = fo ? base : first_visible_row(b, 0, 1); if (vi < 0) vi = 0;
+  int base = b->ptrHold ? b->holdRow : b->rowIdx; if (base > 0 && base < b->n && b->rows[base].sub) base--; /* (the second line of a row: both lines in view, from the first) */ int fo = focusOn(b) && base >= 0, vi = fo ? base : first_visible_row(b, 0, 1); if (vi < 0) vi = 0;
   float y = 0; if (fo) for (int i = 0; i < base; i++) if (!b->rows[i].hidden && !b->rows[i].filt) y += row_h(&b->rows[i]); /* (Discover's strip stays put: the grid scrolls under it) */
   tween_to(&b->hostY, -y, 0.22f, EASE_ROW); tween_tick(&b->hostY, dt);
-  int nx = first_visible_row(b, vi + 1, 1);
+  int nx = first_visible_row(b, vi + 1, 1), nx2 = nx >= 0 && b->rows[nx].sub ? first_visible_row(b, nx + 1, 1) : -1; /* (a row in two lines: the row after both still shows) */
   for (int i = 0; i < b->n; i++) { Row *r = &b->rows[i]; if (r->closing) { float k = (float)((app_now() - r->closeAt) / 0.45); if (k >= 1) { r->closing = 0; r->hidden = 1; r->hk = 1; } else r->hk = 1 - ease_apply(EASE_CSS_EASE, k); }
     else if (r->opening) { float k = (float)((app_now() - r->openAt) / 0.45); if (k >= 1) { r->opening = 0; r->hk = 1; } else r->hk = ease_apply(EASE_CSS_EASE, k); }
     tween_tick(&r->off, dt); focus_tick(&r->pop, dt); nudge_tick(&r->nudge, dt);
-    int gone = i < vi && !r->filt, show = i == vi || i == nx || r->filt || (b->kind == 1 && r->grid && i > vi && i <= vi + 3); /* (the Discover grid: the rows that fit, not only the next) */ if (r->closing) tween_to(&r->a, 0, 0.4f, EASE_CSS_EASEOUT); /* (its last title fades out with it, not in a flash) */ else if (gone) tween_to(&r->a, 0, 0.14f, EASE_CSS_EASEOUT); else tween_to(&r->a, show ? 1 : 0, 0.28f, EASE_CSS_EASE); tween_tick(&r->a, dt); }
+    int gone = i < vi && !r->filt, show = i == vi || i == nx || i == nx2 || r->filt || (b->kind == 1 && r->grid && i > vi && i <= vi + 3); /* (the Discover grid: the rows that fit, not only the next) */ if (r->closing) tween_to(&r->a, 0, 0.4f, EASE_CSS_EASEOUT); /* (its last title fades out with it, not in a flash) */ else if (gone) tween_to(&r->a, 0, 0.14f, EASE_CSS_EASEOUT); else tween_to(&r->a, show ? 1 : 0, 0.28f, EASE_CSS_EASE); tween_tick(&r->a, dt); }
 }
 /* the art a card shows: the translated poster when there is one (a card near the cursor holds its English poster
    back for up to 0.7 s while the translation is on its way) */
@@ -902,6 +923,7 @@ static float move_x(Row *r, int i, float x, float step, float *fa) {
   if (fa) *fa = 1; if (r->moveAt <= 0) return x; float t = (float)((app_now() - r->moveAt) / 0.5); if (t >= 1) { r->moveAt = 0; return x; }
   float k = t < 0.5f ? 4 * t * t * t : 1 - (-2 * t + 2) * (-2 * t + 2) * (-2 * t + 2) / 2; int o = i < 48 ? r->oldIdx[i] : -1;
   if (o < 0) { if (fa) *fa = k; return x; } float ox = row_x0(r) + o * step - r->moveOff; if (app_rtl()) ox = SB_W - ox - card_w(r); return ox + (x - ox) * k; }
+static void free_banner_act(int a, int b) { (void)a; (void)b; hub_open_free(); }
 static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
   if (r->filt) { filt_draw(b, r, ri, y, rowA, focusOn(b) && ri == b->rowIdx); return; }
   int rtl = app_rtl(); float lh = text_line_height(31), melt = btr_melt();
@@ -914,9 +936,22 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
   if (!r->locAt && r->items.n && near) r->locAt = app_now();
   gfx_offset_push(nudge_x(&r->nudge), nudge_y(&r->nudge) + rx);
   if (ta < 1) gfx_opacity_push(ta);
-  if (!r->grid) text_draw(T(r->title), rtl ? SB_W - 52 : 52, y + 18, 31, 700, RGB(0xe9, 0xe9, 0xee), -0.3f, SB_W - 104, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  if (!r->grid && !r->sub) {
+    float hx = rtl ? SB_W - 52 : 52;
+    float tw = text_draw(T(r->title), hx, y + 18, 31, 700, RGB(0xe9, 0xe9, 0xee), -0.3f, SB_W - 104, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+    if (!strcmp(r->title, "Free Channels")) {
+      const char *see = T("See all ›");
+      float sw = text_width(see, 22, 600, 0) + 28, sh = 34;
+      float sx = rtl ? hx - tw - 16 - sw : hx + tw + 16, sy = y + 18 + (lh - sh) / 2;
+      gfx_rrect(sx, sy, sw, sh, sh / 2, WHITE_A(22));
+      gfx_ring(sx, sy, sw, sh, sh / 2, 1, WHITE_A(44));
+      text_draw(see, sx + sw / 2, sy + (sh - text_line_height(22)) / 2, 22, 600, WHITE_A(230), 0, 0, ALIGN_CENTER);
+      float bx = rtl ? sx : hx, bw = (rtl ? hx - sx : sx + sw - hx);
+      hit_act(bx, y + 14, bw, lh + 8, free_banner_act, ri, 0);
+    }
+  }
   if (ta < 1) gfx_opacity_pop();
-  float cy = r->grid ? y + 18 : y + 18 + lh + 26, step = step_of(r), off = r->off.v, cw = card_w(r), ch = card_h(r);
+  float cy = r->grid ? y + 18 : r->sub ? y : y + 18 + lh + 26, step = step_of(r), off = r->off.v, cw = card_w(r), ch = card_h(r);
   int i0 = (int)(off / step) - 1, i1 = (int)((off + SB_W - 48) / step) + 1; if (i0 < 0) i0 = 0; if (i1 > r->items.n - 1) i1 = r->items.n - 1;
   if (ca < 1) gfx_opacity_push(ca);
   prep_check(r); lift_fade(1 - melt); /* (no shadow or glass of its own over the trailer) */
@@ -995,7 +1030,7 @@ int board_home_ready(void) {
    first screen shows: the first title's details, translation, logo and backdrop, the first cards. 1 when all is in */
 static int board_warm(Board *b) {
   if (cur() == b) return 1;
-  if (!b->built) { b->built = 1; b->libVer = lib_version(); load_catalog_rows(b, b->kind == 1, 0); if (b->kind == 1) feat_fill(b); return 0; }
+  if (!b->built) { b->built = 1; b->libVer = lib_version(); b->liveVer = live_version(); load_catalog_rows(b, b->kind == 1, 0); if (b->kind == 1) feat_fill(b); return 0; }
   const Item *it = focused_of(b); if (!it) return 0;
   if (b->kind == 1 && spotOn(b) && !b->nfeat) return 0; /* the spotlight's titles first */
   int sp = spotOn(b), row = sp ? FEAT_ROW : b->rowIdx, col = sp ? b->featIdx % b->nfeat : b->rows[b->rowIdx].col;
@@ -1048,14 +1083,14 @@ static int board_origin(float *x, float *y) {
 void board_rebuild(void) { /* (a sync or a change of the library or the addons) the rows found again by what they are, the focus on the very title, what they had loaded kept, the cards gliding to new places */
   Board *b = cur(); if (!b) return;
   if (b->kind == 1) { b->libVer = lib_version(); hero_soon(b, 70); return; } /* (Discover keeps its listing where it is) */
-  b->built = 1; b->libVer = lib_version(); keepItems = 1; load_catalog_rows(b, b->kind == 1, b->n > 0); keepItems = 0;
+  b->built = 1; b->libVer = lib_version(); b->liveVer = live_version(); keepItems = 1; load_catalog_rows(b, b->kind == 1, b->n > 0); keepItems = 0;
   hero_soon(b, 70);
 }
 void board_refresh_current(void) { Board *b = cur(); if (b) { b->built = 0; board_enter_k(b); } }
 /* the library changed under the page (watched, added, removed): its rows take the change in place, nothing replays (the
    card that changed says so itself) */
 void board_refresh_quiet(void) { Board *b = cur(); if (!b) return; if (b->kind == 1) { b->libVer = lib_version(); return; } /* Discover: its catalog does not change with the library (each poster shows its own saved / watched badge); nothing is asked again, nothing moves */
-  b->built = 1; b->libVer = lib_version(); keepItems = 1; load_catalog_rows(b, b->kind == 1, b->n > 0); keepItems = 0; } /* (a library change: the catalogs' rows keep what they had) */
+  b->built = 1; b->libVer = lib_version(); b->liveVer = live_version(); keepItems = 1; load_catalog_rows(b, b->kind == 1, b->n > 0); keepItems = 0; } /* (a library change: the catalogs' rows keep what they had) */
 /* the row the focus is on, when it lists id (a channel's line-up: Up / Down in the player goes along it) */
 int board_row_items(const char *id, const Item **items) {
   Board *b = cur(); if (!b || b->rowIdx < 0 || b->rowIdx >= b->n) return 0; const Row *r = &b->rows[b->rowIdx];

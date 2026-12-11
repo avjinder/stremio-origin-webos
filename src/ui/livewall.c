@@ -32,12 +32,12 @@ static int have[NL], nh; /* the logos that came, the only ones the wall shows */
 
 /* the logos: spread over every catalog's channels, each once */
 static void gather(void) {
-  int tot = 0, nc = live_catalogs(); for (int c = 0; c < nc; c++) { int n = live_catalog(c, NULL, NULL); if (n > 0) tot += n; }
+  int tot = 0, nc = live_catalogs(); for (int c = 0; c < nc; c++) { int n = live_catalog(c, NULL, NULL); if (n > 0 && !live_catalog_free(c)) tot += n; } /* (Live TV's own: the free list has its card) */
   if (tot == seenTot) return; seenTot = tot; if (baked && nh >= 12) return; /* a full wall stays as it is (no second bake showing) */
   nl = 0; if (!tot) return;
   int step = tot / (NL * 2); if (step < 1) step = 1;
   for (int pass = 0; pass < 2 && nl < NL; pass++)
-    for (int c = 0; c < nc && nl < NL; c++) { const LiveCh *ch; int n = live_catalog(c, NULL, &ch); if (n <= 0 || !ch) continue;
+    for (int c = 0; c < nc && nl < NL; c++) { const LiveCh *ch; int n = live_catalog(c, NULL, &ch); if (n <= 0 || !ch || live_catalog_free(c)) continue;
       for (int i = pass * (step / 2 + 1) % (n > 0 ? n : 1); i < n && nl < NL; i += step) { const char *u = ch[i].logo; if (!*u) continue;
         int dup = 0; for (int k = 0; k < nl; k++) if (!strcmp(logos[k], u)) { dup = 1; break; } if (dup) continue;
         snprintf(logos[nl++], sizeof logos[0], "%s", u); } }

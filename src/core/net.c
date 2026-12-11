@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
+#include <errno.h>
 #include <time.h>
 #include <pthread.h>
 #include <curl/curl.h>
@@ -146,6 +148,7 @@ static struct curl_slist *ts_pin(CURL *c, const char *url) { /* (the list is fre
   char e[300]; snprintf(e, sizeof e, "%s:%d:%s", host, port, ip); struct curl_slist *l = f_slist_append(NULL, e); if (l) f_easy_setopt(c, CURLOPT_RESOLVE, l); return l;
 }
 static void log_fail(CURLcode rc, const char *url) { /* why a request failed, when it is a name that wasn't found (it said "no answer") */
+  if (rc != CURLE_OK && !strncmp(url, "file://", 7)) { { size_t n = strlen(url); fprintf(stderr, "[net] a file of this device could not be read (curl %d): ...%s\n", (int)rc, n > 110 ? url + n - 110 : url); } return; } /* (the channels' answers: never "no answer" without why) */
   if (rc != CURLE_COULDNT_RESOLVE_HOST) return; char host[256]; int port; if (!url_host(url, host, sizeof host, &port)) return;
   fprintf(stderr, "[net] couldn't look up %s\n", ts_name(host) ? "a .ts.net address" : host); }
 /* each thread keeps one handle for its requests (the API workers' and the pictures' alike): the connection to a host
@@ -175,7 +178,20 @@ static CURL *thread_handle(int *keep) {
 #endif
   f_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L); f_easy_setopt(c, CURLOPT_DNS_CACHE_TIMEOUT, 300L); f_easy_setopt(c, CURLOPT_MAXCONNECTS, 6L); if (shareH) f_easy_setopt(c, CURLOPT_SHARE, shareH); return c; }
 static void thread_handle_done(CURL *c, int keep) { if (!keep) { f_easy_cleanup(c); return; } f_easy_setopt(c, CURLOPT_HTTPHEADER, (struct curl_slist *)NULL); f_easy_setopt(c, CURLOPT_RESOLVE, (struct curl_slist *)NULL); f_easy_setopt(c, CURLOPT_POSTFIELDS, (char *)NULL); } /* (the lists and the body it pointed at go with the request) */
+/* a file:// address read here, not by libcurl: the TV's own libcurl may be built without the file protocol, and the
+   built-in channel list (mychannels.c) is files of this device. Its path %-decoded as the address carries it */
+static int perform_file(Req *r) {
+  if (strncmp(r->url, "file://", 7) || r->post || r->size) return 0;
+  char p[4096]; size_t k = 0; for (const char *s = r->url + 7; *s && *s != '?' && *s != '#' && k + 1 < sizeof p; s++) {
+    if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2])) { char h[3] = { s[1], s[2], 0 }; p[k++] = (char)strtol(h, NULL, 16); s += 2; } else p[k++] = *s; }
+  p[k] = 0; r->status = 404; FILE *f = fopen(p, "rb");
+  if (!f) { fprintf(stderr, "[net] a file of this device could not be read (%s): ...%s\n", strerror(errno), k > 110 ? p + k - 110 : p); return 1; }
+  fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+  if (n >= 0 && (r->body = malloc((size_t)n + 1)) && fread(r->body, 1, (size_t)n, f) == (size_t)n) { r->body[n] = 0; r->len = (size_t)n; r->cap = (size_t)n + 1; r->status = 200; }
+  fclose(f); return 1;
+}
 static void perform(Req *r) {
+  if (perform_file(r)) return;
   int keep; CURL *c = thread_handle(&keep); if (!c) { r->status = 0; return; }
   struct curl_slist *hs = NULL;
   f_easy_setopt(c, CURLOPT_URL, r->url); f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data); f_easy_setopt(c, CURLOPT_WRITEDATA, r); struct curl_slist *pin = ts_pin(c, r->url);
@@ -193,6 +209,7 @@ static void perform(Req *r) {
   CURLcode rc = f_easy_perform(c);
   long code = 0; f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
   r->status = rc == CURLE_OK ? (int)code : 0; log_fail(rc, r->url);
+  if (rc == CURLE_OK && !code && !strncmp(r->url, "file://", 7)) r->status = 200; /* (a file of this package, the built-in channel list: read whole, no status of its own) */
   if (r->size) { char t[32]; int k = snprintf(t, sizeof t, "%.0f", r->total > 0 ? r->total : 0); free(r->body); r->body = (unsigned char *)strdup(t); r->len = (size_t)k; r->status = (int)code; } /* the server's answer even without a size (a 404 says why a film will not play); 0 = no answer */
   thread_handle_done(c, keep); if (hs) f_slist_free_all(hs); if (pin) f_slist_free_all(pin);
 }
@@ -207,7 +224,8 @@ static void *file_worker(void *arg) { plat_thread_background(5);
     while (!fqueue) pthread_cond_wait(&fcv, &mu);
     Req *r = fqueue; fqueue = r->next; if (!fqueue) fqueueTail = NULL; r->next = NULL;
     pthread_mutex_unlock(&mu);
-    if (!r->cancelled) { FILE *f = fopen(r->url, "rb"); r->status = 404;
+    if (!r->cancelled && !strncmp(r->url, "file://", 7)) { perform_file(r); parse_body(r); } /* an addon of this device (channels.ini): its answers read here, never queued behind the network */
+    else if (!r->cancelled) { FILE *f = fopen(r->url, "rb"); r->status = 404;
       if (f) { fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
         if (n > 0 && (r->body = malloc((size_t)n + 1)) && fread(r->body, 1, (size_t)n, f) == (size_t)n) { r->body[n] = 0; r->len = (size_t)n; r->status = 200; }
         fclose(f); }
@@ -292,7 +310,9 @@ unsigned net_get_first(const char *url, NetCb cb, void *ud) {
 static unsigned enqueue_x(const char *url, const char *hdr, const char *post, const char *ctype, long timeoutMs, int size, NetCb cb, void *ud) {
   Req *r = calloc(1, sizeof *r); r->url = strdup(url); r->hdr = hdr ? strdup(hdr) : NULL; r->post = post ? strdup(post) : NULL; r->ctype = ctype ? strdup(ctype) : NULL; r->cb = cb; r->ud = ud; r->timeoutMs = timeoutMs; r->size = size;
   pthread_mutex_lock(&mu);
-  r->id = nextId++; push_req(r); npending++;
+  r->id = nextId++; npending++;
+  if (!post && !size && !strncmp(url, "file://", 7)) { r->file = 1; if (fqueueTail) fqueueTail->next = r; else fqueue = r; fqueueTail = r; pthread_cond_signal(&fcv); } /* (a file of this device: the file thread, not behind slow addons) */
+  else push_req(r);
   pthread_mutex_unlock(&mu);
   return r->id;
 }

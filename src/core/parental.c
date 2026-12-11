@@ -55,7 +55,7 @@ void parental_get(const char *id, ParGuideCb cb, void *ud) {
   char t[16]; size_t n = 0; if (!id || strncmp(id, "tt", 2)) return; while (id[n] && id[n] != ':' && n + 1 < sizeof t) { t[n] = id[n]; n++; } t[n] = 0; /* (an episode: its show's guide) */
   for (int i = 0; i < keptN; i++) if (!strcmp(kept[i].id, t)) { if (cb) cb(&kept[i].g, ud); return; }
   { ParGuide g; if (disk_read(t, &g)) { keep(t, &g); if (cb) cb(&g, ud); return; } }
-  for (Ask *f = flying; f; f = f->next) if (!strcmp(f->id, t)) { if (cb && f->nw < 4) { f->cb[f->nw] = cb; f->ud[f->nw] = ud; f->nw++; } return; } /* (already on its way) */
+  for (Ask *f = flying; f; f = f->next) if (!strcmp(f->id, t) && (!cb || f->nw < 4)) { if (cb) { f->cb[f->nw] = cb; f->ud[f->nw] = ud; f->nw++; } return; } /* (already on its way; one with four waiters already: a request of its own below, never a waiter left without its answer) */
   Ask *a = calloc(1, sizeof *a); if (!a) return; snprintf(a->id, sizeof a->id, "%s", t); if (cb) { a->cb[0] = cb; a->ud[0] = ud; a->nw = 1; }
   char url[160]; snprintf(url, sizeof url, PG_URL, t); if (!net_get(url, on_net, a)) { free(a); return; } a->next = flying; flying = a;
 }

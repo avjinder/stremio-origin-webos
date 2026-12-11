@@ -36,7 +36,7 @@ static void on_fg(const char *p, void *ud) {
 }
 void away_tick(void) {
   if (!F.asked && app_splash_done && !unfocused) { F.asked = 1; /* (once, after the start, while in front) */
-    const char *a = getenv("APPID"); snprintf(F.own, sizeof F.own, "%s", a && *a ? a : "tv.stremioorigin.app");
+    const char *a = getenv("APPID"); snprintf(F.own, sizeof F.own, "%s", a && *a ? a : "tv.palantir.app");
     F.sub = plat_luna_subscribe("luna://com.webos.applicationManager/getForegroundAppInfo", "{\"subscribe\":true}", on_fg, NULL); }
   pthread_mutex_lock(&fgMu);
   if (!unfocused && F.trusted && strcmp(F.fg, F.own)) snprintf(F.fg, sizeof F.fg, "%s", F.own); /* in front: this app is, whatever was last said (an update missed must never make the next overlay "another app") */

@@ -392,8 +392,24 @@ static long up_band(Img *im, long budget) { /* rows up to the budget, in whole 1
   if (im->upRow >= im->ph) { up_done(im); upCur = NULL; }
   return rows * row;
 }
+/* entries nobody has asked for in 5 minutes, holding no pixels and no texture, are taken out of the table (it only
+   grew before: every picture asked for in a session kept its entry, and the eviction walks of the whole table grew
+   with it). Done at a quiet moment only, with no picture queued, loading or waiting to go up, so no worker can hold
+   one; under mu all the same. A picture asked for again later is simply a new entry (its small copy is on disk). */
+static void sweep_idle(void) {
+  static Uint32 at; Uint32 now = SDL_GetTicks(); if (now - at < 10000) return; at = now;
+  pthread_mutex_lock(&mu);
+  int quiet = !qn && !urg && !doneHead && !upCur; for (int i = 0; i < WORKERS_MAX && quiet; i++) if (busy[i]) quiet = 0;
+  if (quiet) { int freed = 0, kept = 0;
+    for (int b = 0; b < BUCKETS; b++) for (Img **pp = &table[b]; *pp;) { Img *i = *pp;
+      if ((i->state == 2 || i->state == 3) && !i->tex && !i->upTex && !i->px && !i->inDone && !i->pin && frameNo - i->lastUse > 18000) {
+        *pp = i->next; if (i->src != i->url) free(i->src); free(i->url); free(i); freed++; }
+      else { pp = &i->next; kept++; } }
+    if (freed) fprintf(stderr, "[img] %d idle entries let go, %d kept\n", freed, kept); }
+  pthread_mutex_unlock(&mu);
+}
 void img_pump(void) {
-  long sent = 0;
+  long sent = 0; sweep_idle();
   /* a poster (540 KB) goes up whole in a frame (about 5 ms on the TV) instead of in two halves, and with the remote at
      rest about two can (a bigger burst made the next move stutter on a 2-core 1 GB box): up to ~90 a second, not 24 */
   extern float app_idle(void); long BUD = app_idle() > 0.4f ? UP_BUDGET * 5 / 2 : UP_BUDGET;

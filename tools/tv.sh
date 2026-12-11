@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools/tv.sh [wait-seconds]: build + package "Stremio Origin C", copy the IPK to the TV's /tmp, install it, launch it, print its log
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"; TV="${TV:?set TV to the TV address}"; KEY="${TV_KEY:?set TV_KEY to the SSH key for the TV}"; ID="${APPID:-tv.stremioorigin.app}"; WAIT="${1:-10}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"; TV="${TV:?set TV to the TV address}"; KEY="${TV_KEY:?set TV_KEY to the SSH key for the TV}"; ID="${APPID:-tv.palantir.app}"; WAIT="${1:-10}"
 SSH="ssh -i $KEY -o BatchMode=yes -o ConnectTimeout=6 root@$TV"
 IPK=$(APPID="$ID" TITLE="${TITLE:-Stremio Origin C}" "$ROOT/tools/package.sh" | tail -1 | awk "{print \$NF}"); echo "$IPK"  # (the package just built, whatever its version)
 scp -q -i "$KEY" -o BatchMode=yes "$IPK" "root@$TV:/tmp/sb.ipk"

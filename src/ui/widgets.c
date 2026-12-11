@@ -256,7 +256,7 @@ static void logo_tint(const char *url, uint32_t *c1, uint32_t *c2) {
 }
 void card_draw_round(const Item *it, float x, float y, float d) {
   float r = d / 2, cx = x + r, cy = y + r;
-  if (!strcmp(it->id, LIVE_ALL_ID)) { livewall_card(x, y, d, d, r, 0); return; } /* the one marked LIVE: the channels' own wall, panning */
+  if (live_is_hub_card(it->id)) { livewall_card(x, y, d, d, r, 0); return; } /* the All channels / Free Channels opener badge */
   /* a channel: a soft dark glass disc, its logo large on it, a faint glow of the logo's own colour behind */
   const char *art = it->logo[0] ? it->logo : it->poster[0] ? it->poster : it->background; uint32_t c1, c2; logo_tint(art, &c1, &c2);
   gfx_rrect(x, y, d, d, r, RGBA(26, 24, 36, 235)); gfx_rrect_v(x, y, d, d, r, col_alpha(c1, 0.55f), col_alpha(c2, 0.2f)); gfx_rrect_v(x, y, d, d, r, WHITE_A(16), WHITE_A(0));
@@ -288,7 +288,7 @@ void card_standin(const Item *it, float x, float y, float w, float h, float r, i
 static void allch_tile(float x, float y, float w, float h) { livewall_card(x, y, w, h, CARD_R, 0); }
 static int card_body(const Item *it, const CardPrep *cp, float x, float y, float w, float h, int wide, int label, int loadArt) {
   int shown; CardPrep own;
-  if (!strcmp(it->id, LIVE_ALL_ID)) { allch_tile(x, y, w, h); return 1; }
+  if (live_is_hub_card(it->id)) { allch_tile(x, y, w, h); return 1; }
   if (!cp) { card_prep(&own, it, wide, NULL); cp = &own; } /* a card without its own: resolved here, as before */
   card_art(cp->art, x, y, w, h, CARD_R, wide, loadArt, &shown);
   gfx_clip_push(x, y, w, h);
@@ -511,7 +511,8 @@ void pill_tick(Pill *p, float dt) { tween_tick(&p->x, dt); tween_tick(&p->y, dt)
 
 /* a channel's state as a mark, only once a try has said it: LIVE (st 1: a stream of it played or answered with real
    media; the red pill breathing, a ring leaving it) or off air (st -1: the broadcast sign struck through, greyed, "Off
-   air" under it); while it is being tried (st 0), a small turning arc and "Checking…" (never LIVE on trust). One fades
+   air" under it); while it is being tried (st 0), a small turning arc and "Checking…" (never LIVE on trust); not known and not being
+   tried (st 2: the checks are off), nothing (0 wide). One fades
    into the next through k3 (the caller's, kept between frames). sc scales it (1: 36 tall); rtl: x is its right edge.
    Returns its top row's width */
 float live_mark(float x, float y, float sc, int rtl, float *k3, int st) {
@@ -532,5 +533,6 @@ float live_mark(float x, float y, float sc, int rtl, float *k3, int st) {
     for (int i = 0; i <= 14; i++) { float t = i / 14.f; gfx_circle(ix + 4 * sc + (is - 8 * sc) * t, y + is - 4 * sc - (is - 8 * sc) * t, 3.4f * sc, RGB(10, 9, 15)); } /* the strike, cut out of the sign */
     for (int i = 0; i <= 14; i++) { float t = i / 14.f; gfx_circle(ix + 4 * sc + (is - 8 * sc) * t, y + is - 4 * sc - (is - 8 * sc) * t, 1.6f * sc, g); }
     text_draw(T("Off air"), x, y + is + 6 * sc, (int)(18 * sc + 0.5f), 600, WHITE_A(140), 0.3f, 0, rtl ? ALIGN_RIGHT : ALIGN_LEFT); gfx_opacity_pop(); }
+  if (st == 2 && k3[0] < 0.01f && k3[1] < 0.01f && k3[2] < 0.01f) return 0;
   return k3[1] > 0.5f ? is : cw;
 }

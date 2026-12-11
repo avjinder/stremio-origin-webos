@@ -15,18 +15,34 @@
 #include <string.h>
 #include <time.h>
 
-int live_type(const char *type) { return type && (!strcmp(type, "tv") || !strcmp(type, "channel")); }
+/* "tv" only. Stremio's "channel" is the YouTube addon's kind: a creator's uploads (a title page of videos), never a
+   broadcast. Counted as live, its catalogs filled Live TV with YouTube channels that had no stream to tune to, all
+   "Off air" */
+int live_type(const char *type) { return type && !strcmp(type, "tv"); }
+int live_is_hub_card(const char *id) { return id && (!strcmp(id, LIVE_ALL_ID) || !strcmp(id, LIVE_FREE_ALL_ID)); }
 
 /* ---- the channels: every live catalog's list ---- */
 #define MAXCAT 64
 /* a channel kept small (thousands of them: a full card's fields would be megabytes), made into a card when it is used */
 static struct { CatalogDef def; LiveCh *ch; int n, cap, skip; } cats[MAXCAT]; /* skip: where the next page starts */ static int ncat; static unsigned catGen; static double catAt = -1e9;
 static double now_s(void) { return SDL_GetTicks() / 1000.0; }
-#define MAXCH 1000 /* channels kept per catalog */
-static void ch_of(const Item *it, LiveCh *c) { snprintf(c->id, sizeof c->id, "%s", it->id); snprintf(c->type, sizeof c->type, "%s", it->type); snprintf(c->name, sizeof c->name, "%s", it->name);
-  snprintf(c->logo, sizeof c->logo, "%s", it->logo); snprintf(c->poster, sizeof c->poster, "%s", it->poster[0] ? it->poster : it->background); }
+#define MAXCH 3000 /* channels kept per catalog */
+static void parse_meta_line(const char *ml, char *country, size_t cc, char *genre, size_t gc, char *chType, size_t tc) {
+  country[0] = genre[0] = chType[0] = 0; if (!ml || !*ml) return;
+  const char *p1 = strchr(ml, '|'); if (!p1) return;
+  const char *p2 = strchr(p1 + 1, '|'); if (!p2) return;
+  size_t l0 = (size_t)(p1 - ml); if (l0 >= cc) l0 = cc - 1; memcpy(country, ml, l0); country[l0] = 0;
+  size_t l1 = (size_t)(p2 - (p1 + 1)); if (l1 >= gc) l1 = gc - 1; memcpy(genre, p1 + 1, l1); genre[l1] = 0;
+  snprintf(chType, tc, "%s", p2 + 1);
+}
+static void ch_of(const Item *it, LiveCh *c) { memset(c, 0, sizeof *c); snprintf(c->id, sizeof c->id, "%s", it->id); snprintf(c->type, sizeof c->type, "%s", it->type); snprintf(c->name, sizeof c->name, "%s", it->name);
+  snprintf(c->logo, sizeof c->logo, "%s", it->logo); snprintf(c->poster, sizeof c->poster, "%s", it->poster[0] ? it->poster : it->background);
+  parse_meta_line(it->metaLine, c->country, sizeof c->country, c->genre, sizeof c->genre, c->chType, sizeof c->chType); }
 void live_item(const LiveCh *c, Item *it) { memset(it, 0, sizeof *it); snprintf(it->id, sizeof it->id, "%s", c->id); snprintf(it->type, sizeof it->type, "%s", c->type[0] ? c->type : "tv"); snprintf(it->name, sizeof it->name, "%s", c->name);
-  snprintf(it->logo, sizeof it->logo, "%s", c->logo); snprintf(it->poster, sizeof it->poster, "%s", c->poster); snprintf(it->background, sizeof it->background, "%s", c->poster); }
+  snprintf(it->logo, sizeof it->logo, "%s", c->logo); snprintf(it->poster, sizeof it->poster, "%s", c->poster); snprintf(it->background, sizeof it->background, "%s", c->poster);
+  if (c->country[0] || c->genre[0] || c->chType[0]) snprintf(it->metaLine, sizeof it->metaLine, "%s|%s|%s", c->country, c->genre, c->chType); }
+static unsigned chVer; /* bumps whenever a catalog's channels arrive or go: the hub builds again on it (a count alone missed an edit that took one and added one) */
+unsigned live_version(void) { return chVer; }
 static void *ctok(int k) { return (void *)(uintptr_t)(((uintptr_t)(catGen & 0x3ffffff) << 6) | (uintptr_t)k); }
 static int cok(void *ud, int *k) { uintptr_t t = (uintptr_t)ud; *k = (int)(t & 63); return (unsigned)(t >> 6) == (catGen & 0x3ffffff) && *k < ncat; }
 static int cat_add(int i, const ItemList *l) { /* the answer's channels, each once; how many were new */
@@ -42,28 +58,30 @@ static int cat_add(int i, const ItemList *l) { /* the answer's channels, each on
   free(H); return add; }
 static void on_page(ItemList *l, int more, void *ud) { /* the next page of a catalog that pages: every channel of it, not its first page alone */
   int i; if (!cok(ud, &i) || !l) { if (l) itemlist_free(l); return; }
-  int got = l->total > l->n ? l->total : l->n, add = cat_add(i, l); itemlist_free(l); cats[i].skip += got;
+  int got = l->total > l->n ? l->total : l->n, add = cat_add(i, l); itemlist_free(l); cats[i].skip += got; if (add) chVer++;
   if (got && add && more != 0 && cats[i].n < MAXCH) sb_catalog_page(&cats[i].def, cats[i].skip, on_page, ctok(i));
   else fprintf(stderr, "[live] %s: %d channels\n", cats[i].def.title, cats[i].n);
 }
 static void on_cat(ItemList *l, int cached, void *ud) {
   int i; if (!cok(ud, &i) || !l) { if (l) itemlist_free(l); return; }
-  if (!l->n) { if (l->total == -2) cats[i].n = 0; itemlist_free(l); return; } /* (an empty answer leaves what was there; a list the addon no longer serves goes) */
-  int got = l->total > l->n ? l->total : l->n; cats[i].n = 0; cat_add(i, l); itemlist_free(l); cats[i].skip = got;
+  if (!l->n) { if (l->total == -2) { cats[i].n = 0; chVer++; } itemlist_free(l); return; } /* (an empty answer leaves what was there; a list the addon no longer serves goes) */
+  int got = l->total > l->n ? l->total : l->n; cats[i].n = 0; cat_add(i, l); itemlist_free(l); cats[i].skip = got; chVer++;
   (void)cached; if (cats[i].def.skip && got) sb_catalog_page(&cats[i].def, cats[i].skip, on_page, ctok(i)); /* its next pages (the cached copy too: a fresh one comes only when it differs) */
 }
 void live_refresh(int force) {
-  static CatalogDef all[128]; static unsigned lastSig; int n = sb_home_defs(all, 128), k = 0;
+  static CatalogDef all[MAXCAT]; static unsigned lastSig; int n = sb_live_defs(all, MAXCAT), k = 0;
   unsigned sig = 2166136261u; for (int i = 0; i < n; i++) if (live_type(all[i].type)) for (const char *p = all[i].url; *p; p++) sig = (sig ^ (unsigned char)*p) * 16777619u; /* (the live catalogs the addons offer now) */
   if (!force && now_s() - catAt < 600 && sig == lastSig) return; /* (asked again every 10 minutes, or at once when the addons changed: one turned off or removed takes its channels with it) */
   lastSig = sig; catAt = now_s(); catGen++;
   for (int i = 0; i < n && k < MAXCAT; i++) if (live_type(all[i].type)) {
     if (k >= ncat || strcmp(cats[k].def.url, all[i].url)) cats[k].n = 0;
-    cats[k].def = all[i]; if (ncat < k + 1) ncat = k + 1; /* (a cached answer comes back at once, inside the call) */ sb_catalog_url(all[i].url, all[i].type, 500, on_cat, ctok(k)); k++; }
+    cats[k].def = all[i]; if (ncat < k + 1) ncat = k + 1; /* (a cached answer comes back at once, inside the call) */ sb_catalog_url(all[i].url, all[i].type, MAXCH, on_cat, ctok(k)); k++; }
   for (int i = k; i < ncat; i++) { free(cats[i].ch); memset(&cats[i], 0, sizeof cats[i]); }
-  ncat = k;
+  if (k != ncat) chVer++; ncat = k;
 }
 int live_catalogs(void) { return ncat; }
+int live_id_free(const char *id) { return id && !strncmp(id, "mylivetv_free_", 14); }
+int live_catalog_free(int i) { return i >= 0 && i < ncat && (strstr(cats[i].def.url, "mylivetv-free") || !strcmp(cats[i].def.title, "Free Channels \xc2\xb7 tv")); }
 int live_catalog(int i, const char **title, const LiveCh **ch) { if (i < 0 || i >= ncat) return -1; if (title) *title = cats[i].def.title; if (ch) *ch = cats[i].ch; return cats[i].n; }
 
 /* ---- recent and pinned (kept on this TV: liveRecent, livePins; each an entry with what a card needs) ---- */
@@ -79,7 +97,7 @@ static void put_first(const char *key, const Item *it, int max) { /* the entry t
   store_set_node(key, n); }
 static void take_out(const char *key, const char *id) { cJSON *a = list_of(key); if (!a) return; int i = index_in(a, id); if (i < 0) return; cJSON *n = cJSON_Duplicate(a, 1); cJSON_DeleteItemFromArray(n, i); store_set_node(key, n); }
 int live_pinned(const char *id) { cJSON *a = list_of("livePins"); return a && index_in(a, id) >= 0; }
-void live_pin(const Item *it, int on) { if (on) put_first("livePins", it, 30); else take_out("livePins", it->id); }
+void live_pin(const Item *it, int on) { if (on) put_first("livePins", it, 200); else take_out("livePins", it->id); store_flush(); }
 void live_forget(const char *id) { take_out("liveRecent", id); take_out("livePins", id); }
 static void played(const Item *it) { put_first("liveRecent", it, 30); }
 int live_used(void) {
@@ -104,16 +122,28 @@ int live_band(ItemList *out) {
   ItemList p, r; live_pins(&p); live_recent(&r); int cap = 1 + BAND_MAX; /* 15 channels at most: the favourites, then the recent, then some to discover */
   out->items = calloc((size_t)cap, sizeof(Item)); if (!out->items) { itemlist_clear(&p); itemlist_clear(&r); return 0; }
   Item *a = &out->items[out->n++]; snprintf(a->id, sizeof a->id, "%s", LIVE_ALL_ID); snprintf(a->type, sizeof a->type, "tv"); snprintf(a->name, sizeof a->name, "%s", T("All channels"));
-  for (int i = 0; i < p.n && out->n < cap; i++) out->items[out->n++] = p.items[i];
-  int pinsEnd = out->n; for (int i = 0; i < r.n && out->n < cap; i++) if (!has_id(out, r.items[i].id) && !has_name(out, 1, r.items[i].name)) { out->items[out->n++] = r.items[i]; } (void)pinsEnd; /* (each channel once; the pinned are there as pinned) */
-  for (int k = 0; out->n < cap && k < 40; k++) for (int c = 0; c < ncat && out->n < cap; c++) if (k < cats[c].n && !has_id(out, cats[c].ch[k].id) && !has_name(out, 1, cats[c].ch[k].name)) { live_item(&cats[c].ch[k], &out->items[out->n++]); } /* (the catalogs take turns; a channel already there, by its name, left out) */
+  for (int i = 0; i < p.n && out->n < cap; i++) if (!live_id_free(p.items[i].id)) out->items[out->n++] = p.items[i];
+  int pinsEnd = out->n; for (int i = 0; i < r.n && out->n < cap; i++) if (!live_id_free(r.items[i].id) && !has_id(out, r.items[i].id) && !has_name(out, 1, r.items[i].name)) { out->items[out->n++] = r.items[i]; } (void)pinsEnd; /* (each channel once; the pinned are there as pinned) */
+  for (int k = 0; out->n < cap && k < 40; k++) for (int c = 0; c < ncat && out->n < cap; c++) if (!live_catalog_free(c) && k < cats[c].n && !has_id(out, cats[c].ch[k].id) && !has_name(out, 1, cats[c].ch[k].name)) { live_item(&cats[c].ch[k], &out->items[out->n++]); } /* (the catalogs take turns; a channel already there, by its name, left out) */
   itemlist_clear(&p); itemlist_clear(&r); out->total = out->n; return out->n;
+}
+int live_free_band(ItemList *out) {
+  memset(out, 0, sizeof *out); live_refresh(0);
+  for (int c = 0; c < ncat; c++) {
+    if (!live_catalog_free(c)) continue;
+    if (cats[c].n <= 0) return 0;
+    out->items = calloc((size_t)(cats[c].n + 1), sizeof(Item)); if (!out->items) return 0;
+    Item *a = &out->items[out->n++]; snprintf(a->id, sizeof a->id, "%s", LIVE_FREE_ALL_ID); snprintf(a->type, sizeof a->type, "tv"); snprintf(a->name, sizeof a->name, "%s", T("Free Channels"));
+    for (int i = 0; i < cats[c].n; i++) live_item(&cats[c].ch[i], &out->items[out->n++]);
+    out->total = out->n; return out->n;
+  }
+  return 0;
 }
 /* ---- the line-up (kept small, as the catalogs) ---- */
 static LiveCh *lineup; static int nline, curLine = -1; static LiveCh prevCh; static int hasPrev;
 static void line_own(LiveCh *c, int n, const char *id) { free(lineup); lineup = c; nline = n; curLine = -1; for (int i = 0; i < nline; i++) if (!strcmp(lineup[i].id, id)) { curLine = i; break; } }
 static void lineup_set(const Item *from, int n, const char *id) {
-  if (from && n > 0) { LiveCh *c = malloc(sizeof(LiveCh) * (size_t)n); if (!c) return; int k = 0; for (int i = 0; i < n; i++) if (strcmp(from[i].id, LIVE_ALL_ID)) ch_of(&from[i], &c[k++]); line_own(c, k, id); }
+  if (from && n > 0) { LiveCh *c = malloc(sizeof(LiveCh) * (size_t)n); if (!c) return; int k = 0; for (int i = 0; i < n; i++) if (!live_is_hub_card(from[i].id)) ch_of(&from[i], &c[k++]); line_own(c, k, id); }
   else { curLine = -1; for (int i = 0; i < nline; i++) if (!strcmp(lineup[i].id, id)) { curLine = i; break; } }
   if (curLine >= 0) return;
   /* not in the kept one: the band, else the catalog that lists it */
@@ -126,7 +156,7 @@ int live_lineup_cur(void) { return curLine; }
 
 /* ---- starting a channel: its streams tried in order on a thread of their own ---- */
 #define MAXS 24
-#define GIVEUP 8.0
+#define GIVEUP 15.0 /* (above fetch()'s 10 s without a byte: a slow radio stream, behind its addon's answer and its redirects, was called off air at 8 s) */
 static struct {
   unsigned tok; Item it; int zap, peek, art, fo; double t0; /* fo: the stream playing failed, the next one of the channel is being found */ int asked, done; /* done: every addon answered; peek: for Home's preview, nothing opens */
   pthread_mutex_t mu; Stream s[MAXS]; int ns, next, busy, found; /* found: the index that works, +1 */
@@ -154,7 +184,7 @@ const LiveCard *live_card(void) { return &card; }
 typedef struct { unsigned char b[2048]; size_t n; int status; } Probe;
 static int probe_sink(const unsigned char *p, size_t n, void *ud) { Probe *r = ud; if (!p) return 1; size_t k = n < sizeof r->b - 1 - r->n ? n : sizeof r->b - 1 - r->n; memcpy(r->b + r->n, p, k); r->n += k; r->b[r->n] = 0; return r->n < 1500; }
 static void probe_hdr(const char *line, void *ud) { Probe *r = ud; int s; if (!strncmp(line, "HTTP/", 5) && sscanf(line, "HTTP/%*s %d", &s) == 1) r->status = s; }
-static int fetch(const char *url, const char *hdrs, Probe *r) { memset(r, 0, sizeof *r); double ft0 = now_s(); int st = net_pipe_sync(url, hdrs, 0, probe_hdr, probe_sink, r, 4);
+static int fetch(const char *url, const char *hdrs, Probe *r) { memset(r, 0, sizeof *r); double ft0 = now_s(); int st = net_pipe_sync(url, hdrs, 0, probe_hdr, probe_sink, r, 10); /* (10 s without a byte: a radio stream can take 4 s and more to start, behind its redirects; a refusal or an error still ends it at once) */
   { static int lg = -1; if (lg < 0) lg = getenv("SB_LIVELOG") != NULL; if (lg) { char h[80] = ""; const char *p = strstr(url, "://"); if (p) { p += 3; size_t k = strcspn(p, "/:?"); if (k > 70) k = 70; memcpy(h, p, k); h[k] = 0; } fprintf(stderr, "[livelog] %s: st %d http %d, %d bytes, %.1f s\n", h, st, r->status, (int)r->n, now_s() - ft0); } } /* (development) */ if (st > 0) r->status = st; return r->n > 0 && (r->status == 200 || r->status == 206 || (st < 0 && (r->status == 0 || r->status == 200 || r->status == 206))); }
 static void resolve(const char *base, const char *ref, char *out, size_t cap) {
   if (strstr(ref, "://")) { snprintf(out, cap, "%s", ref); return; } const char *q = strpbrk(base, "?#"), *e = q ? q : base + strlen(base), *sl = e;
@@ -180,7 +210,13 @@ static int seg_ok(const char *pl, const char *plUrl, const char *hdrs) {
 }
 /* a stream sends a picture: a playlist (a master one: its first variant) whose first segment is media, or a body that
    is no web page or error text */
+/* Settings > Appearance > Check channels before playing (off by default). Off, a channel's stream goes straight to the
+   player: no read of it first (that read and then the player's own made two connections, and a radio station slow to
+   start, or a busy moment, was called off air though it played), no background checks of the channels on screen, and
+   OK never answers "off air" without trying. Read on the drawing thread (live_tick), used on the workers */
+static volatile int checkOn;
 static int works(const Stream *s) {
+  if (!checkOn) return 1; /* (the player finds out: one connection) */
   if (!strncmp(s->url, "ytid:", 5)) return 1; /* (YouTube: played by the TV's own way) */
   if (strncmp(s->url, "http", 4)) return 0;
   const char *hd = s->hdrs[0] ? s->hdrs : NULL;
@@ -247,8 +283,8 @@ static int remote(void) { return live_remote_on && live_remote_on(); }
 static void art_up(const Item *it) { if (remote()) return; /* (casting: it plays on the TV, nothing opens here) */ player_prepare(it->type, it->id, it->id, NULL); player_title_hint(it); player_status(T("Tuning in…")); L.art = 1; }
 void live_start(const Item *it, const Item *from, int nfrom, int zap) {
   if (!it || !it->id[0]) return;
-  if (!strcmp(it->id, LIVE_ALL_ID)) return; /* (the caller opens the page) */
-  if (live_reach(it->id) < 0) { toast(T("This channel isn't broadcasting right now"), 2600, LIVE_TOAST); reach_set(it->id, 0); fprintf(stderr, "[live] off air (found before): said, not tried\n"); failed(it->id, "offair", 0); return; } /* (pressed again: tried again) */
+  if (live_is_hub_card(it->id)) return; /* (the caller opens the page) */
+  if (checkOn && live_reach(it->id) < 0) { toast(T("This channel isn't broadcasting right now"), 2600, LIVE_TOAST); reach_set(it->id, 0); fprintf(stderr, "[live] off air (found before): said, not tried\n"); failed(it->id, "offair", 0); return; } /* (pressed again: tried again) */
   live_refresh(0); lineup_set(from, nfrom, it->id);
   if (remote() && live_remote_play) { played(it); for (int i = 0; i < nline; i++) if (!strcmp(lineup[i].id, it->id)) curLine = i; fprintf(stderr, "[live] to the TV: %s\n", it->name); live_remote_play(it); return; } /* (casting: the TV finds its stream and plays it in its channel player; nothing looked for here) */
   if (PK.st == 1 && !strcmp(PK.id, it->id)) { /* Home's preview found it already: it opens at once */
@@ -274,8 +310,8 @@ static void probe_tick(void);
 static void recheck_tick(void) { static double t0, lastAt; static int next; double now = now_s(); if (!t0) t0 = now;
   if (now - t0 < 15 || now - lastAt < 2 || next >= ncat) return;
   { extern int hub_on(void); extern float app_idle(void); if (player_open() || hub_on() || app_idle() < 3) return; } /* (only when nothing moves: a list's items are 100-450 ms of work on a TV, never under the grid, a preview or a film) */
-  lastAt = now; if (cats[next].def.url[0]) sb_catalog_recheck(cats[next].def.url, cats[next].def.type, 500, on_cat, ctok(next)); next++; }
-void live_tick(void) { recheck_tick();
+  lastAt = now; if (cats[next].def.url[0]) sb_catalog_recheck(cats[next].def.url, cats[next].def.type, MAXCH, on_cat, ctok(next)); next++; }
+void live_tick(void) { checkOn = !strcmp(store_get("liveCheck", "false"), "true"); recheck_tick();
   { static int lg = -1; static double at; if (lg < 0) lg = getenv("SB_LIVELOG") != NULL; if (lg && now_s() - at > 2) { at = now_s(); pthread_mutex_lock(&L.mu); fprintf(stderr, "[livelog] search: asked %d peek %d streams %d next %d found %d busy %d done %d tok %u | preview %d\n", L.asked, L.peek, L.ns, L.next, L.found, L.busy, L.done, L.tok, PK.st); pthread_mutex_unlock(&L.mu); } } /* (development) */
   probe_tick(); switch_tick();
   if (waitPic) { if (player_live() || !player_open() || now_s() - waitAt > 15) { waitPic = 0; card.tuning = 0; card.at = now_s(); } } /* the picture runs: tuned */
@@ -301,8 +337,13 @@ void live_tick(void) { recheck_tick();
     failed(L.it.id, "nostream", L.zap && !L.art && player_open()); } /* (switching: nothing found, the channel playing comes back) */
 }
 static void remember_prev(void) { if (curLine >= 0 && curLine < nline) { prevCh = lineup[curLine]; hasPrev = 1; } }
+/* the channel is in a catalog the addons give now (a line-up made from the recent ones can name one taken out since:
+   a source deleted from channels.ini, an addon removed). With no catalog in yet, every one counts */
+static int listed_now(const char *id) { int any = 0; for (int c = 0; c < ncat; c++) { if (cats[c].n > 0) any = 1; for (int i = 0; i < cats[c].n; i++) if (!strcmp(cats[c].ch[i].id, id)) return 1; } return !any; }
 void live_zap(int dir) {
-  if (nline < 2) return; int base = curLine >= 0 ? curLine : 0; int i = ((base + dir) % nline + nline) % nline;
+  if (nline < 2) return; int base = curLine >= 0 ? curLine : 0, i = base;
+  for (int step = 0; step < nline; step++) { i = ((i + dir) % nline + nline) % nline; if (i == base) return; if (listed_now(lineup[i].id)) break; } /* (the next one still offered: one gone is passed over) */
+  if (!listed_now(lineup[i].id)) return;
   remember_prev(); Item t; live_item(&lineup[i], &t); live_start(&t, NULL, 0, 1);
 }
 int live_back(void) {
@@ -317,7 +358,7 @@ void live_start_list(const LiveCh *const *list, int n, int idx, int zap) {
 /* Home's preview: the channel's streams tried as a start would, quietly; what works waits for live_peek_stream (and
    for OK: the channel then opens with it at once). A real start in progress is never taken over */
 void live_peek(const Item *it) {
-  if (!it || !it->id[0] || !strcmp(it->id, LIVE_ALL_ID) || !strcmp(PK.id, it->id)) return;
+  if (!it || !it->id[0] || live_is_hub_card(it->id) || !strcmp(PK.id, it->id)) return;
   if (L.asked && !L.peek) return;
   if (!pkKeep || strcmp(pkSkipId, it->id)) { npkSkip = 0; snprintf(pkSkipId, sizeof pkSkipId, "%s", it->id); } /* (a channel focused again: its streams all tried again) */
   snprintf(PK.id, sizeof PK.id, "%s", it->id); PK.st = 0;
@@ -345,6 +386,7 @@ const char *live_catalog_of(const char *id) { /* the catalog a channel is in (it
   if (g == catGen && !strcmp(last, id) && (t || now_s() - at < 1)) return t; g = catGen; snprintf(last, sizeof last, "%s", id); t = NULL; at = now_s();
   for (int c = 0; c < ncat && !t; c++) for (int i = 0; i < cats[c].n; i++) if (!strcmp(cats[c].ch[i].id, id)) { t = cats[c].def.title; break; }
   return t; }
+int live_checks_on(void) { return checkOn; }
 void live_reach_set(const char *id, int st) { if (id && *id) reach_set(id, st); }
 int live_reach(const char *id) { if (!id || !*id) return 0;
   for (int i = 0; i < 128; i++) if (!strcmp(RC[i].id, id)) return now_s() - RC[i].at < (RC[i].st > 0 ? 180 : 600) ? RC[i].st : 0; /* (live: tried again after 3 min) */
@@ -370,6 +412,7 @@ static void pr_part(StreamGroup *g, int gi, void *ud) { (void)gi; if ((unsigned)
   free(g->items); pr_kick(); }
 static void pr_done(int total, void *ud) { (void)total; if ((unsigned)(uintptr_t)ud == PR.tok) PR.done = 1; }
 static void probe_tick(void) {
+  if (!checkOn && !PR.on) { npv = 0; return; } /* (checks off: no channel on screen is tried in the background) */
   if (PR.on) { pthread_mutex_lock(&PR.mu); int f = PR.found, out = (PR.done && PR.next >= PR.ns && !PR.busy) || now_s() - PR.t0 > GIVEUP; pthread_mutex_unlock(&PR.mu);
     if (f) { Stream fs; pthread_mutex_lock(&PR.mu); fs = PR.s[f - 1]; pthread_mutex_unlock(&PR.mu); found_set(PR.id, &fs); }
     if (f || out) { reach_set(PR.id, f ? 1 : -1); fprintf(stderr, "[live] checked a channel: %s\n", f ? "live" : "off air"); pthread_mutex_lock(&PR.mu); PR.tok++; pthread_mutex_unlock(&PR.mu); PR.on = 0; } return; }

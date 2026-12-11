@@ -1425,7 +1425,7 @@ index bb2d232..7236eae 100644
      const auto profile = torrent_profile_settings(config.torrent_profile);
      settings.set_str(lt::settings_pack::user_agent, "Nuvio Engine/0.1.5");
 +#ifdef __APPLE__
-+    settings.set_str(lt::settings_pack::listen_interfaces, "127.0.0.1:0"); // the desktop preview: no open port (macOS asks for network access for each new build); peers are reached outward
++    settings.set_str(lt::settings_pack::listen_interfaces, "0.0.0.0:0"); // the desktop preview: IPv4 only. Not 127.0.0.1: libtorrent sends UDP tracker announces and the DHT from its listen sockets, and bound to loopback they never left the Mac (no peers found, ever). macOS may ask to allow incoming connections; declining leaves only incoming peers out
 +#else
      settings.set_str(lt::settings_pack::listen_interfaces, "0.0.0.0:0,[::]:0");
 +#endif

@@ -1,0 +1,725 @@
+{
+  "name": "Stremio Origin",
+  "exclude": [
+    "tests/**",
+    "third_party/**",
+    "build/**",
+    "dist/**",
+    "docs/**",
+    "assets/**",
+    "pkg/**",
+    "tools/dovi/**",
+    "tools/logs-test.c"
+  ],
+  "open": [
+    "world"
+  ],
+  "theme": "auto",
+  "root": {
+    "id": "world",
+    "kind": "world",
+    "name": "Stremio Origin",
+    "children": [
+      {
+        "id": "viewer",
+        "kind": "actor",
+        "name": "Viewer",
+        "summary": "Watches on the TV with the remote"
+      },
+      {
+        "id": "phone",
+        "kind": "actor",
+        "name": "Phone",
+        "summary": "Casts, signs in, types on the TV"
+      },
+      {
+        "id": "dev",
+        "kind": "actor",
+        "name": "Maintainer",
+        "summary": "Builds, packages and releases the app"
+      },
+      {
+        "id": "app",
+        "kind": "system",
+        "name": "Stremio Origin",
+        "summary": "Native Stremio client for LG webOS TVs",
+        "children": [
+          {
+            "id": "screens",
+            "kind": "container",
+            "name": "Screens",
+            "summary": "Every page the viewer moves through",
+            "children": [
+              {
+                "id": "scr-browse",
+                "name": "Home & browse",
+                "summary": "Home, Discover, Library, Search, screensaver, tour",
+                "paths": [
+                  "src/screens/board.*",
+                  "src/screens/lib.*",
+                  "src/screens/search.*",
+                  "src/screens/similar.*",
+                  "src/screens/splash.*",
+                  "src/screens/saver.*",
+                  "src/screens/welcome.*",
+                  "src/screens/btrailer.*"
+                ]
+              },
+              {
+                "id": "scr-title",
+                "name": "Title page",
+                "summary": "Details, cast, reviews, streams, card menu",
+                "paths": [
+                  "src/screens/detail.*",
+                  "src/screens/faces.*",
+                  "src/screens/revpanel.*",
+                  "src/screens/streams.*",
+                  "src/screens/cwmenu.*",
+                  "src/screens/sheet.h"
+                ]
+              },
+              {
+                "id": "scr-player",
+                "name": "Player",
+                "summary": "Playback controls, subtitles, skip intro",
+                "paths": [
+                  "src/screens/player.*"
+                ]
+              },
+              {
+                "id": "scr-live",
+                "name": "Live TV",
+                "summary": "Channel guide and live preview",
+                "paths": [
+                  "src/screens/livehub.*",
+                  "src/screens/livepeek.*"
+                ]
+              },
+              {
+                "id": "scr-account",
+                "name": "Account & settings",
+                "summary": "Sign in, settings, logs, support card",
+                "paths": [
+                  "src/screens/settings.*",
+                  "src/screens/login.*",
+                  "src/screens/logcard.*",
+                  "src/screens/supportcard.*"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "ui",
+            "kind": "container",
+            "name": "Interface kit",
+            "summary": "Drawing, text, pictures and shared widgets",
+            "children": [
+              {
+                "id": "ui-render",
+                "name": "Renderer",
+                "summary": "GL batching, text shaping, icons, pictures",
+                "paths": [
+                  "src/ui/gfx.*",
+                  "src/ui/gl.h",
+                  "src/ui/atlas.*",
+                  "src/ui/bench.c",
+                  "src/ui/text.*",
+                  "src/ui/icon.*",
+                  "src/ui/img.*",
+                  "src/ui/resample.*",
+                  "src/ui/palette.*",
+                  "src/ui/strip.h"
+                ],
+                "quiet": true
+              },
+              {
+                "id": "ui-widgets",
+                "name": "Widgets",
+                "summary": "Cards, glass sheets, keyboard, QR cards",
+                "paths": [
+                  "src/ui/widgets.*",
+                  "src/ui/glass.*",
+                  "src/ui/shared.*",
+                  "src/ui/orbs.*",
+                  "src/ui/xline.*",
+                  "src/ui/osk.*",
+                  "src/ui/prompts.*",
+                  "src/ui/spoil.*",
+                  "src/ui/qr.*",
+                  "src/ui/qrcard.*",
+                  "src/ui/support.*",
+                  "src/ui/livewall.*",
+                  "src/ui/sound.*"
+                ]
+              },
+              {
+                "id": "ui-debug",
+                "name": "Debug overlays",
+                "summary": "Memory bar and stats for nerds",
+                "paths": [
+                  "src/ui/membar.*",
+                  "src/ui/nerds.*"
+                ]
+              },
+              {
+                "id": "ui-subs",
+                "name": "Styled subtitles",
+                "summary": "ASS/SSA rendering and subtitle fonts",
+                "paths": [
+                  "src/ui/asssubs.*",
+                  "src/ui/subfonts.*"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "core",
+            "kind": "container",
+            "name": "App core",
+            "summary": "State, data sources and playback logic",
+            "children": [
+              {
+                "id": "core-shell",
+                "name": "App shell",
+                "summary": "Main loop, screen switching, keys, logs",
+                "paths": [
+                  "src/main.c",
+                  "src/core/app.*",
+                  "src/core/hit.*",
+                  "src/core/pace.*",
+                  "src/core/anim.h",
+                  "src/core/keys.h",
+                  "src/core/away.*",
+                  "src/core/applog.*",
+                  "src/core/logseal.*",
+                  "src/core/stress.*",
+                  "src/core/waitlines*",
+                  "src/core/i18n.*",
+                  "src/core/supcard.*"
+                ]
+              },
+              {
+                "id": "core-stremio",
+                "name": "Stremio & addons",
+                "summary": "Account, library sync, catalogs, streams",
+                "paths": [
+                  "src/core/stremio.*",
+                  "src/core/addons.*",
+                  "src/core/sync.*",
+                  "src/core/notify.*",
+                  "src/core/coll.*",
+                  "src/core/json.h"
+                ]
+              },
+              {
+                "id": "core-meta",
+                "name": "Metadata",
+                "summary": "TMDB, ratings, reviews, trailers, parental",
+                "paths": [
+                  "src/core/tmdb.*",
+                  "src/core/credits.*",
+                  "src/core/rating.*",
+                  "src/core/reviews.*",
+                  "src/core/trailer.*",
+                  "src/core/bgtrailer.*",
+                  "src/core/parental.*"
+                ]
+              },
+              {
+                "id": "core-trakt",
+                "name": "Trakt",
+                "summary": "Scrobbling, watched history, Trakt rows",
+                "paths": [
+                  "src/core/trakt.*",
+                  "src/core/traktrows.*",
+                  "src/core/traktwatch.*",
+                  "src/core/scrobble.*"
+                ]
+              },
+              {
+                "id": "core-play",
+                "name": "Playback",
+                "summary": "Best stream, torrents, proxies, seek previews",
+                "paths": [
+                  "src/core/best.*",
+                  "src/core/p2p.*",
+                  "src/core/hproxy.*",
+                  "src/core/seekprev.*",
+                  "src/core/prevsrc.*",
+                  "src/core/prevspike.*",
+                  "src/core/mkvsubs.*",
+                  "src/core/mp4chap.*",
+                  "src/core/audorig.*",
+                  "src/core/video.h",
+                  "src/core/sbengine.h",
+                  "src/core/sbdts.h",
+                  "src/core/usb.*"
+                ]
+              },
+              {
+                "id": "core-subs",
+                "name": "Subtitles",
+                "summary": "Find, sync, decode subtitle files",
+                "paths": [
+                  "src/core/subs.*",
+                  "src/core/subsync.*",
+                  "src/core/forcedsubs.*",
+                  "src/core/textenc.*"
+                ]
+              },
+              {
+                "id": "core-live",
+                "name": "Live & radio",
+                "summary": "Channels, your own sources, now playing",
+                "paths": [
+                  "src/core/live.*",
+                  "src/core/mychannels.*",
+                  "src/core/nowplaying.*"
+                ]
+              },
+              {
+                "id": "core-phone",
+                "name": "Phone link",
+                "summary": "Phone pages server and cast receiver",
+                "paths": [
+                  "src/core/httpd.*",
+                  "src/core/cast.*",
+                  "src/core/castlink.*"
+                ]
+              },
+              {
+                "id": "core-net",
+                "name": "Networking",
+                "summary": "Threaded HTTP requests and app updates",
+                "paths": [
+                  "src/core/net.*",
+                  "src/core/update.*"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "store",
+            "kind": "datastore",
+            "name": "Local store",
+            "summary": "Settings, sign-in and caches as JSON",
+            "paths": [
+              "src/core/store.*"
+            ]
+          },
+          {
+            "id": "platform",
+            "kind": "container",
+            "name": "Platform",
+            "summary": "What differs per device",
+            "children": [
+              {
+                "id": "plat-api",
+                "name": "Device interface",
+                "summary": "One small API the core calls",
+                "paths": [
+                  "src/platform/plat.h",
+                  "src/platform/mem.h"
+                ]
+              },
+              {
+                "id": "plat-webos",
+                "name": "LG webOS",
+                "summary": "Luna services, TV media pipeline, memory",
+                "paths": [
+                  "src/platform/webos/**"
+                ]
+              },
+              {
+                "id": "plat-mac",
+                "name": "Mac preview",
+                "summary": "Desktop build playing through AVFoundation",
+                "paths": [
+                  "src/platform/mac/**"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "native",
+            "kind": "container",
+            "name": "Native helpers",
+            "summary": "Libraries loaded at runtime",
+            "children": [
+              {
+                "id": "nat-engine",
+                "name": "Torrent engine",
+                "summary": "libtorrent behind a non-blocking C API",
+                "paths": [
+                  "tools/engine/**"
+                ]
+              },
+              {
+                "id": "nat-dts",
+                "name": "DTS remuxer",
+                "summary": "Turns DTS/TrueHD audio into TV-playable MPEG-TS",
+                "paths": [
+                  "tools/dts/**"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "tools",
+            "kind": "container",
+            "name": "Build tools",
+            "summary": "Packaging, checks and channel lists",
+            "children": [
+              {
+                "id": "tools-build",
+                "name": "Release checks",
+                "summary": "Strip, relocations, log checks, art",
+                "paths": [
+                  "tools/*.py",
+                  "tools/*.js"
+                ]
+              },
+              {
+                "id": "tools-livetv",
+                "name": "Channel list",
+                "summary": "Builds channels.ini from radio.txt",
+                "paths": [
+                  "tools/livetv/**"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "outside",
+        "kind": "outside",
+        "name": "Outside services",
+        "summary": "Web APIs and bundled libraries",
+        "children": [
+          {
+            "id": "ext-stremio",
+            "kind": "external",
+            "name": "Stremio",
+            "summary": "Account, library, addons, Cinemeta",
+            "detect": {
+              "hosts": "strem\\.io|link\\.stremio\\.com",
+              "label": "HTTPS"
+            }
+          },
+          {
+            "id": "ext-metahub",
+            "kind": "external",
+            "name": "Metahub",
+            "summary": "Posters, logos, backdrops",
+            "detect": {
+              "hosts": "metahub\\.space",
+              "label": "HTTPS"
+            }
+          },
+          {
+            "id": "ext-tmdb",
+            "kind": "external",
+            "name": "TMDB",
+            "summary": "Details, credits, collections",
+            "detect": {
+              "hosts": "themoviedb\\.org|image\\.tmdb\\.org",
+              "label": "HTTPS"
+            }
+          },
+          {
+            "id": "ext-trakt",
+            "kind": "external",
+            "name": "Trakt",
+            "summary": "Scrobbles and watch history",
+            "detect": {
+              "hosts": "trakt\\.tv",
+              "label": "HTTPS"
+            }
+          },
+          {
+            "id": "ext-imdb",
+            "kind": "external",
+            "name": "IMDb",
+            "summary": "Trailers, faces, ratings",
+            "detect": {
+              "hosts": "imdb\\.com",
+              "label": "HTTPS"
+            }
+          },
+          {
+            "id": "ext-wiki",
+            "kind": "external",
+            "name": "Wikidata",
+            "summary": "Franchises, filmographies, photos",
+            "detect": {
+              "hosts": "wikidata\\.org|wikipedia\\.org|wikimedia\\.org",
+              "label": "HTTPS"
+            }
+          },
+          {
+            "id": "ext-youtube",
+            "kind": "external",
+            "name": "YouTube",
+            "summary": "Trailer fallback via Piped",
+            "detect": {
+              "hosts": "youtube\\.com|piped",
+              "label": "HTTPS"
+            }
+          },
+          {
+            "id": "ext-skip",
+            "kind": "external",
+            "name": "Intro databases",
+            "summary": "Intro and recap timings",
+            "detect": {
+              "hosts": "introdb|aniskip",
+              "label": "HTTPS"
+            }
+          },
+          {
+            "id": "ext-music",
+            "kind": "external",
+            "name": "Music lookup",
+            "summary": "Cover art for radio songs",
+            "detect": {
+              "hosts": "deezer\\.com|itunes\\.apple\\.com",
+              "label": "HTTPS"
+            }
+          },
+          {
+            "id": "ext-github",
+            "kind": "external",
+            "name": "GitHub",
+            "summary": "Releases for updates",
+            "detect": {
+              "hosts": "api\\.github\\.com",
+              "label": "HTTPS"
+            }
+          },
+          {
+            "id": "ext-telegraph",
+            "kind": "external",
+            "name": "Telegraph",
+            "summary": "Hosts sealed shared logs",
+            "detect": {
+              "hosts": "telegra\\.ph",
+              "label": "HTTPS"
+            }
+          },
+          {
+            "id": "ext-ratings",
+            "kind": "external",
+            "name": "Age ratings",
+            "summary": "Certifications for parental controls",
+            "detect": {
+              "hosts": "tiffara\\.com",
+              "label": "HTTPS"
+            }
+          },
+          {
+            "id": "ext-kitsu",
+            "kind": "external",
+            "name": "Kitsu",
+            "summary": "Anime ids and episodes",
+            "detect": {
+              "hosts": "kitsu\\.io",
+              "label": "HTTPS"
+            }
+          },
+          {
+            "id": "ext-speed",
+            "kind": "external",
+            "name": "Speed test",
+            "summary": "Measures line speed once",
+            "detect": {
+              "hosts": "speed\\.cloudflare\\.com",
+              "label": "HTTPS"
+            }
+          },
+          {
+            "id": "ext-luna",
+            "kind": "external",
+            "name": "webOS services",
+            "summary": "TV system services over Luna",
+            "detect": {
+              "text": "com\\.webos\\.|luna://",
+              "label": "Luna"
+            }
+          },
+          {
+            "id": "ext-sdl",
+            "kind": "external",
+            "name": "SDL2",
+            "summary": "Window, input, audio, GL context",
+            "detect": {
+              "packages": [
+                "SDL2",
+                "SDL.h"
+              ],
+              "label": "links"
+            }
+          },
+          {
+            "id": "ext-curl",
+            "kind": "external",
+            "name": "libcurl",
+            "summary": "HTTP transport",
+            "detect": {
+              "packages": [
+                "curl"
+              ],
+              "text": "curl_easy_",
+              "label": "links"
+            }
+          },
+          {
+            "id": "ext-fonts",
+            "kind": "external",
+            "name": "Text libraries",
+            "summary": "FreeType, HarfBuzz, FriBidi",
+            "detect": {
+              "packages": [
+                "ft2build.h",
+                "hb.h",
+                "hb-ft.h",
+                "fribidi*"
+              ],
+              "label": "links"
+            }
+          },
+          {
+            "id": "ext-libass",
+            "kind": "external",
+            "name": "libass",
+            "summary": "Styled subtitle renderer",
+            "detect": {
+              "packages": [
+                "libass"
+              ],
+              "label": "links"
+            }
+          },
+          {
+            "id": "ext-torrent",
+            "kind": "external",
+            "name": "libtorrent",
+            "summary": "BitTorrent engine underneath",
+            "detect": {
+              "text": "nuvio_engine_",
+              "label": "links"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "links": [
+    {
+      "from": "viewer",
+      "to": "screens",
+      "label": "remote"
+    },
+    {
+      "from": "phone",
+      "to": "core-phone",
+      "label": "HTTP / WebSocket"
+    },
+    {
+      "from": "dev",
+      "to": "tools",
+      "label": "runs"
+    },
+    {
+      "from": "core-play",
+      "to": "nat-engine",
+      "label": "dlopen"
+    },
+    {
+      "from": "core-play",
+      "to": "nat-dts",
+      "label": "dlopen"
+    },
+    {
+      "from": "tools-livetv",
+      "to": "core-live",
+      "label": "channels.ini"
+    },
+    {
+      "from": "ext-stremio",
+      "to": "core-stremio",
+      "label": "addon streams"
+    },
+    {
+      "from": "phone",
+      "to": "scr-account",
+      "label": "scans QR"
+    }
+  ],
+  "labels": [
+    {
+      "from": "src/screens/**",
+      "to": "src/core/**",
+      "label": "calls"
+    },
+    {
+      "from": "src/screens/**",
+      "to": "src/ui/**",
+      "label": "draws"
+    },
+    {
+      "from": "src/**",
+      "to": "src/platform/**",
+      "label": "plat API"
+    },
+    {
+      "from": "src/**",
+      "to": "src/core/store.*",
+      "label": "reads/writes"
+    }
+  ],
+  "notes": {
+    "src/main.c": "Starts SDL, loads everything, runs the frame loop.",
+    "src/platform/mac/mem_mac.c": "Free memory on the Mac preview.",
+    "src/platform/mac/plat_mac.c": "Mac paths, window and device stubs.",
+    "src/platform/mac/video_mac.c": "Video backend glue for the Mac preview.",
+    "src/platform/mac/video_mac_av.m": "Plays streams through AVFoundation on Mac.",
+    "src/core/app.c": "Screen stack, transitions, top bar, toasts, accent colour.",
+    "src/core/bgtrailer.c": "Decides when Home's background trailer plays.",
+    "src/core/coll.c": "Collections and franchises from TMDB and Wikidata.",
+    "src/core/credits.c": "Cast and crew for a title from TMDB.",
+    "src/core/hit.c": "Pointer hit areas each screen registers while drawing.",
+    "src/core/httpd.c": "Tiny phone-pages HTTP server on port 8099.",
+    "src/core/i18n.c": "Loads translations and picks the TV's language.",
+    "src/core/mkvsubs.c": "Reads subtitle tracks and cues out of MKV files.",
+    "src/core/mp4chap.c": "Reads chapters from MP4 files over ranged requests.",
+    "src/core/notify.c": "New and upcoming episodes for library series.",
+    "src/core/pace.c": "Even frame pacing at a refresh-dividing period.",
+    "src/core/parental.c": "Age ratings per title, cached, for parental controls.",
+    "src/core/reviews.c": "Ratings and comments from every reachable source.",
+    "src/core/scrobble.c": "Tells Trakt what's playing, paused, finished.",
+    "src/core/store.c": "One JSON document of settings and caches on disk.",
+    "src/core/stremio.c": "Stremio account, library, catalogs, meta, streams.",
+    "src/core/subs.c": "Fetches, decodes and parses subtitle files.",
+    "src/core/subsync.c": "Lines subtitles up with the film by matching words.",
+    "src/core/sync.c": "Keeps library and addons in step with the account.",
+    "src/core/trakt.c": "Trakt sign-in, tokens and API requests.",
+    "src/screens/cwmenu.h": "The card menu's entry points.",
+    "src/screens/detail.h": "The title page's entry points.",
+    "src/screens/faces.c": "Finds IMDb ids and photos for cast names.",
+    "src/screens/livehub.c": "The channel guide: every live channel in one place.",
+    "src/screens/logcard.h": "The share-logs card's entry points.",
+    "src/screens/login.h": "The sign-in screen.",
+    "src/screens/search.h": "The search screen.",
+    "src/screens/settings.h": "The settings screen.",
+    "src/screens/similar.h": "The similar-titles screen.",
+    "src/ui/atlas.c": "Packs text, icons and corners into shared textures.",
+    "src/ui/livewall.c": "Panning wall of channel logos.",
+    "src/ui/orbs.c": "Drifting accent glows behind some pages.",
+    "src/ui/palette.c": "Colour maths: picks an accent from artwork.",
+    "src/ui/qrcard.c": "Card with a QR code to open on the phone.",
+    "src/ui/spoil.c": "Blurs unwatched episodes' stills and text.",
+    "src/ui/widgets.c": "Cards, focus ring, pills, glass panels, meta line.",
+    "src/ui/xline.c": "Status line that fades and never jumps."
+  }
+}

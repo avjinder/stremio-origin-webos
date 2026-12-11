@@ -108,7 +108,7 @@ static void *rx_job(void *a) {
     av[n++] = (char *)ff; av[n++] = "-nostdin"; av[n++] = "-loglevel"; av[n++] = "error"; av[n++] = "-y";
     if (!strncmp(j->src, "http", 4)) { av[n++] = "-reconnect"; av[n++] = "1"; av[n++] = "-reconnect_streamed"; av[n++] = "1"; av[n++] = "-reconnect_delay_max"; av[n++] = "5"; }
     if (j->ss > 0) { av[n++] = "-ss"; av[n++] = ss; }
-    av[n++] = "-i"; av[n++] = j->src; av[n++] = "-map"; av[n++] = "0:v:0"; av[n++] = "-map"; av[n++] = "0:a:0?"; av[n++] = "-c:v"; av[n++] = "copy";
+    av[n++] = "-i"; av[n++] = j->src; av[n++] = "-map"; av[n++] = "0:v:0?"; av[n++] = "-map"; av[n++] = "0:a:0?"; /* (both optional: a radio stream has no picture, and a required one made ffmpeg refuse it) */ av[n++] = "-c:v"; av[n++] = "copy";
     if (hevc) { av[n++] = "-tag:v"; av[n++] = "hvc1"; }
     av[n++] = "-c:a"; av[n++] = "aac"; av[n++] = "-ac"; av[n++] = "2"; av[n++] = "-b:a"; av[n++] = "192k";
     av[n++] = "-f"; av[n++] = "hls"; av[n++] = "-hls_time"; av[n++] = "4"; av[n++] = "-hls_list_size"; av[n++] = "0"; av[n++] = "-hls_playlist_type"; av[n++] = "event";
@@ -127,7 +127,7 @@ static void start_item(NSURL *url) {
   item = [AVPlayerItem playerItemWithURL:url];
   out = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:@{ (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA) }];
   [item addOutput:out];
-  pl = [AVPlayer playerWithPlayerItem:item]; pl.volume = vol; if (getenv("SB_MAC_MUTE")) pl.muted = YES; [pl play]; /* (SB_MAC_MUTE: test runs stay silent) */
+  pl = [AVPlayer playerWithPlayerItem:item]; pl.volume = vol; if (getenv("SB_VOLLOG")) fprintf(stderr, "[video] mac: starts at volume %.2f\n", vol); if (getenv("SB_MAC_MUTE")) pl.muted = YES; [pl play]; /* (SB_MAC_MUTE: test runs stay silent) */
 }
 /* the converted stream: its playlist once two pieces are written */
 static void rx_pump(void) {
@@ -140,6 +140,9 @@ static void rx_pump(void) {
 
 void av_load(const char *u) {
   drop(); rx_stop(); if (!u || !*u) return;
+  vol = volTo = 1; volStep = 0; /* a new stream starts at full volume, as each media does on the TV: the background trailer or a preview faded the
+     last one to 0, and a channel opened after it (with previews off nothing turns it up again) played silent. Whoever wants one quiet
+     (the trailer, a preview) turns it down itself once it loads */
   if (!av_native(u) && ffbin("ffmpeg") && rx_server() > 0) {
     snprintf(rxSrc, sizeof rxSrc, "%s", u); rxOn = 1; rxDur = 0; rxVc[0] = 0; rx_begin(0, 1); st = VID_LOADING;
     fprintf(stderr, "[video] mac: playing %s (through ffmpeg)\n", u); return; }
@@ -185,6 +188,8 @@ void av_select_audio(int idx) { AVMediaSelectionGroup *g = group(AVMediaCharacte
 void av_window(float x, float y, float w, float h) { wx = x; wy = y; ww = w; wh = h; crop = 0; }
 void av_crop(int sx, int sy, int sw, int sh, float dx, float dy, float dw, float dh) { av_window(dx, dy, dw, dh); crop = 1; cx = sx; cy = sy; cw = sw; ch = sh; }
 
+/* the item has tracks and none of them is a picture (a radio stream, or one made into HLS by ffmpeg from one) */
+static int sound_only(void) { if (!item || !item.tracks.count) return 0; for (AVPlayerItemTrack *t in item.tracks) if ([t.assetTrack.mediaType isEqualToString:AVMediaTypeVideo]) return 0; return 1; }
 /* once a frame: the item's state, the volume's ease, and the newest picture into the texture */
 void av_pump(void) {
   if (rxOn && !item && st != VID_ERROR) rx_pump();
@@ -195,7 +200,9 @@ void av_pump(void) {
   if (item.status == AVPlayerItemStatusReadyToPlay) { hasMedia = 1; if (rxOn && !rxStarted) { rxStarted = 1; [pl seekToTime:kCMTimeZero]; if (paused) [pl pause]; } } /* (a growing playlist: from its start, not its edge) */
   double d = av_duration(); if (d > 0 && av_time() >= d - 0.25 && hasMedia && !paused) { st = VID_ENDED; ended = 1; }
   else if (paused) st = VID_PAUSED;
-  else if (pl.timeControlStatus == AVPlayerTimeControlStatusPlaying) st = shown ? VID_PLAYING : VID_LOADING;
+  else if (pl.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
+    if (!shown && sound_only()) { shown = 1; fprintf(stderr, "[video] mac: sound only, playing\n"); } /* (a radio stream sends no picture: playing is as far as it goes, never "loading" for ever) */
+    st = shown ? VID_PLAYING : VID_LOADING; }
   else st = shown ? VID_BUFFERING : VID_LOADING;
   CMTime t = [out itemTimeForHostTime:now];
   if (![out hasNewPixelBufferForItemTime:t]) return;

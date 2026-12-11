@@ -7,6 +7,7 @@
 #ifndef SB_LIVEHUB_H
 #define SB_LIVEHUB_H
 void hub_open(int inPlayer, const char *playingId);   /* inPlayer: drawn by the player (its picture under it) */
+void hub_open_free(void);                             /* opened from Home's Free Channels banner: Free Channels grid, Favorites & A-Z */
 void hub_close(void);
 int  hub_on(void);
 int  hub_covers_page(void);                          /* from Home, fully in: opaque edge to edge (the page under it is not drawn) */

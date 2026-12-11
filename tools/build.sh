@@ -13,15 +13,17 @@ TARGET="${1:-mac}"; shift || true
 RUN=0; CLEAN_TP=0
 for a in "$@"; do case "$a" in --run) RUN=1;; --clean-tp) CLEAN_TP=1;; esac; done
 B="$ROOT/build/$TARGET"; TP="$ROOT/third_party"; mkdir -p "$B/tp" "$B/obj"
+"$ROOT/tools/livetv/refresh.sh" --if-changed ${LIVETV_NO_CHECK:+--no-check} || echo "live tv: channels.ini could not be made again from radio.txt; the old one is used"   # (Live TV's sources: assets/radio.txt -> assets/channels.ini when the list changed; LIVETV_NO_CHECK=1 skips trying each source)
 ZIG="${ZIG:-$ORIGIN_BUILD/zig-aarch64-macos-0.17.0/zig}"
 SDK="${SDK:-$ORIGIN_BUILD/sdk/arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot}"
 MACSDL="${MACSDL:-$ORIGIN_BUILD/mac/sdl2}"
+if [ ! -x "$MACSDL/bin/sdl2-config" ] && command -v sdl2-config >/dev/null; then MACSDL="$(cd "$(dirname "$(command -v sdl2-config)")/.." && pwd)"; fi   # (no SDL2 of our own: the installed one, Homebrew's say)
 
 case "$TARGET" in
   mac)
     CC="cc"; CXX="c++"; AR="ar"; WEBPCC="cc"
     TFLAGS="-DSB_MAC=1 -I$MACSDL/include -I$MACSDL/include/SDL2"
-    LIBS="$($MACSDL/bin/sdl2-config --static-libs) -Wl,-framework,OpenGL -Wl,-framework,AVFoundation -Wl,-framework,CoreMedia -Wl,-framework,CoreVideo -Wl,-framework,Foundation -Wl,-framework,QuartzCore -lcurl -liconv -lz"   # (AVFoundation: the preview plays the streams)
+    LIBS="$($MACSDL/bin/sdl2-config --static-libs 2>/dev/null || $MACSDL/bin/sdl2-config --libs) -Wl,-framework,OpenGL -Wl,-framework,AVFoundation -Wl,-framework,CoreMedia -Wl,-framework,CoreVideo -Wl,-framework,Foundation -Wl,-framework,QuartzCore -lcurl -liconv -lz"   # (AVFoundation: the preview plays the streams)
     PLAT=mac ;;
   webos)
     CC="$ZIG cc -target arm-linux-gnueabi.2.12 -mcpu=cortex_a9 -mfloat-abi=softfp"
@@ -36,7 +38,7 @@ esac
 OPT="-O2 -fno-strict-aliasing -ffunction-sections -fdata-sections"
 if [ -n "${SB_FP:-}" ]; then OPT="$OPT -fno-omit-frame-pointer -marm"; fi  # SB_FP=1: frame pointers for the profiler
 if [ -n "${SB_ASAN:-}" ]; then OPT="-O1 -g -fsanitize=address -fno-omit-frame-pointer"; B="$B-asan"; mkdir -p "$B/tp" "$B/obj"; fi  # SB_ASAN=1 tools/build.sh mac: a sanitizer build in build/mac-asan
-APPID="${APPID:-tv.stremioorigin.app}"
+APPID="${APPID:-tv.palantir.app}"
 CFLAGS="$OPT -std=c11 -D_GNU_SOURCE -DSB_APP_ID=\"$APPID\" -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers $TFLAGS -I$ROOT/src -I$TP/freetype/include -I$TP/harfbuzz/src -I$TP/fribidi/lib -I$TP/config/fribidi -I$TP/cjson -I$TP/stb -I$TP/qrcodegen -I$TP/webp -I$TP/crypto -I$TP/libass"
 
 # ---- built-in keys ------------------------------------------------------------------------

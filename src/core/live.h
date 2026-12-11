@@ -10,19 +10,24 @@
 #include "core/stremio.h"
 
 #define LIVE_ALL_ID "__allchannels" /* the band's first card: opens All channels */
+#define LIVE_FREE_ALL_ID "__allfreechannels" /* Free Channels banner's first card: opens Free Channels grid */
 #define LIVE_TOAST "\002live" /* a toast key: a red LIVE chip before the words */
 
 /* a channel as the catalogs keep it (small: there can be thousands); live_item makes it a card */
-typedef struct { char id[SB_ID], type[16], name[96], logo[300], poster[300]; } LiveCh;
+typedef struct { char id[SB_ID], type[16], name[96], logo[300], poster[300], country[48], genre[32], chType[16]; } LiveCh;
 void live_item(const LiveCh *c, Item *out);
 extern void (*live_fail_hook)(const char *id, const char *code, int back); /* a channel started that will not play (code "offair": known off air, not tried; "nostream": none of its streams sent a picture; back: the channel before plays on), for a phone casting; NULL: no one told */
 extern void (*live_remote_play)(const Item *it); /* a phone casting: a channel started is handed to the TV (it finds its stream there and opens its channel player); NULL on a TV */
 extern int (*live_remote_on)(void); /* a phone casting (set by the phone; NULL on a TV): a channel started plays on the TV, so no player art here and the preview stays silent */
 
-int  live_type(const char *type);            /* "tv" or "channel" */
+int  live_type(const char *type);            /* "tv" (a broadcast); "channel" is YouTube's, not live */
+int  live_is_hub_card(const char *id);       /* 1 for LIVE_ALL_ID or LIVE_FREE_ALL_ID */
 void live_refresh(int force);                /* the live catalogs asked again (at most every 10 minutes unless forced) */
+unsigned live_version(void);               /* bumps whenever the channels change (a catalog came in, changed or went) */
 int  live_catalogs(void);                    /* how many live catalogs the installed addons have */
 int  live_catalog(int i, const char **title, const LiveCh **ch); /* one of them as it stands: its channel count (-1: no such catalog) */
+int  live_catalog_free(int i); /* the Free Channels list (freechannels.ini): shown on its own page, never among Live TV's */
+int  live_id_free(const char *id); /* a channel from that list */
 
 /* starting a channel: from (the list it was picked in) becomes the line-up (NULL: the one kept, else the band, else
    its catalog); zap: from the player (the picture playing stays until the new one is found) */
@@ -39,6 +44,7 @@ int  live_peek_stream(const char *id, Stream *out);
 void live_peek_set(const char *id, const Stream *s); /* the preview has that stream playing again (back from the player) */ /* 1 found (out), 0 looking or not this one, -1 none works */
 void live_peek_stop(void);
 int  live_reach(const char *id);
+int  live_checks_on(void); /* Settings > Check channels before playing: off, no channel is tried before it plays (and none is "Checking…") */
 void live_reach_set(const char *id, int st);  /* what a try found (the player: none of it played) */
 void live_probe_visible(const char *const *ids, const char *const *types, int n); /* every frame: the channels on screen, tried in the background one after another */              /* a channel last tried: 1 it sends a picture, -1 nothing does, 0 not known */
 const char *live_catalog_of(const char *id);  /* the title of the catalog the channel is in, NULL when unknown */
@@ -55,6 +61,7 @@ int  live_pinned(const char *id);
 void live_pin(const Item *it, int on);
 void live_forget(const char *id);            /* out of the recent ones (and unpinned) */
 int  live_band(ItemList *out);               /* Home's live row: All channels, the pinned, a few more; 0 with no live addon */
+int  live_free_band(ItemList *out);          /* Home's Free Channels banner: all channels from the Free Channels catalog */
 int  live_pins(ItemList *out);               /* the pinned channels, newest pin first */
 int  live_recent(ItemList *out);             /* the channels played in the last 30 days, latest first */
 #endif

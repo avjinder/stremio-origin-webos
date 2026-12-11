@@ -47,6 +47,7 @@ void sb_addon_key(const cJSON *addon, char *out, size_t cap);  /* its manifest i
 
 /* ---- catalogs ---- */
 int  sb_home_defs(CatalogDef *out, int max);
+int  sb_live_defs(CatalogDef *out, int max); /* every live (tv) catalog of the addons on, none left out by Home's limit */
 int  sb_disc_defs(CatalogDef *out, int max);
 int  sb_disc_defs_f(CatalogDef *out, int max, const char *type, const char *genre); /* Discover filtered: type "" / movie / series, genre "" for any */
 int  sb_disc_genres(char (*out)[48], int max, const char *type); /* the genres the installed catalogs of that type offer */
